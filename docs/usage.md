@@ -4,14 +4,16 @@
 
 ## Settings
 
-Every setting lives in Claude's search: click **Search** in the sidebar or press **Ctrl+K** (⌘K on macOS), type part of its name and press Enter. The row switches to its next value in place and the search stays open. The same search also finds sessions, projects and every row of Hermes' own command palette, under that palette's groups. A row that opens a list of its own, such as **Change theme**, carries on in Hermes' palette, and **Ctrl+P** opens Hermes' palette directly. Each choice is saved on this computer.
+The skin's settings have a page of their own in Hermes: **Settings ▸ Plugins ▸ Claude Skin**. The page holds the settings below, and its **Files**, **Terminal** and **Changes** pages hold the options of those cards' ⋮ menus. A change there takes effect at once and is the same setting the search row and the ⋮ menus change. Hermes builds without plugin settings pages do not show the page; everything else works as before.
+
+Every setting also lives in Claude's search: click **Search** in the sidebar or press **Ctrl+K** (⌘K on macOS), type part of its name and press Enter. The row switches to its next value in place and the search stays open. The same search also finds sessions, projects and every row of Hermes' own command palette, under that palette's groups. A row that opens a list of its own, such as **Change theme**, carries on in Hermes' palette, and **Ctrl+P** opens Hermes' palette directly. Each choice is saved on this computer, in the plugin storage Hermes gives the skin; settings saved by an earlier version are carried over the first time this version runs.
 
 ### Composer width
 
 **Claude Skin: Composer width** steps through **Claude → Claude +20 % → Claude +40 % → Hermes**.
 
-- **Claude**, the default, is a 736px reading column.
-- **Claude +20 %** and **Claude +40 %** are 883.2px and 1030.4px.
+- **Claude**, the default, is a 768px reading column.
+- **Claude +20 %** and **Claude +40 %** are 921.6px and 1075.2px.
 - **Hermes** gives the composer and the conversation Hermes' own full width.
 
 The Claude widths shrink to fit a narrow pane and keep at least 16px at each side. A floating or popped-out composer always keeps Hermes' width, and the `+` menu above the composer follows whichever width is in use.
@@ -28,18 +30,12 @@ With **On**, a turn shows everything while it runs. Once its final answer is in,
 
 ### ASCII backdrop
 
-**Claude Skin: ASCII backdrop** steps through **Seasonal → Water → Spring → Summer → Autumn → Winter → Halloween → Christmas → New Year → Off**. The backdrop shows only behind a new, empty session.
+**Claude Skin: ASCII backdrop** is **On** by default, or **Off**. The backdrop shows only behind a new, empty session.
 
-- **Seasonal**, the default, shows the season: **Spring** from March, **Summer** from June, **Autumn** from September and **Winter** from December. Holidays take over from a week ahead, the way the shops dress up: **Halloween** from 24 to 31 October, **Christmas** from 17 to 26 December, and **New Year** from 30 December to 1 January. Winter shows between and after them. The row reads, for example, "Seasonal · Halloween", and the scene changes on its own while Hermes stays open. Any other choice fixes that scene year-round. The greeting's mark follows the backdrop too: a drop for Water, a flower, sun, leaf or snowflake for the seasons, a pumpkin, a tree or a firework for the holidays, and Claude's Spark with the backdrop off.
-- **Spring** is a meadow swaying in the breeze, with a blossoming tree, tulips, butterflies, birds, a bee and drifting petals.
-- **Summer** is the sea rolling in to the beach, with a glittering path under the sun, a sailboat, gulls, a palm, a beach umbrella, a crab and an ice cream.
-- **Autumn** is heaped leaves and gusts of wind, with a tree turning orange, mushrooms, an acorn, a hedgehog, geese, a crow and a rain cloud, and leaves falling throughout.
-- **Winter** is snowdrifts, icicles and frost in the corners, with snowy pines, a cabin with a smoking chimney, a fox, the moon and falling snow.
-- **New Year** is fireworks rising from a skyline whose windows light up and go dark, with a clock at midnight, champagne, glasses, a party hat, a shooting star and falling confetti.
-- **Water** is a grid of faint glyphs lit like light through moving water; a click drops a ripple into it.
-- **Halloween** is drifting fog lit by the moon and a flickering pumpkin, with bats, ghosts, spiders, a cat and a grave.
-- **Christmas** is a garland of chasing bulbs over a twinkling sky and snowdrifts, with trees, gifts, a snowman, a sleigh and falling snow.
-- **Off** leaves the empty session plain.
+- **On** draws the water: a grid of faint glyphs lit like light through moving water; a click drops a ripple into it. The greeting's mark turns into a drop.
+- **Off** leaves the empty session plain, with Claude's Spark beside the greeting.
+
+A scene picked in an earlier version (Seasonal, a season or a holiday) shows the water; **Off** stays off.
 
 ### Greeting
 

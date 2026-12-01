@@ -1,8 +1,10 @@
 import { host, PALETTE_AREA, THEMES_AREA } from '@hermes/plugin-sdk'
+import * as hermesSdk from '@hermes/plugin-sdk'
+import * as React from 'react'
 
 const ID = 'claude-chat-look'
 const STYLE_ID = `${ID}-styles`
-const BUILD_ID = 'v1.0.0-beta.3'
+const BUILD_ID = 'v1.0.0-beta.4'
 const COMPOSER_WIDTH_STORAGE_KEY = 'composer-width'
 // The composer widths, in the order the palette steps through them (the last
 // one wraps round to the first).
@@ -10,29 +12,13 @@ const COMPOSER_WIDTH_STEPS = [['claude', 'Claude'], ['claude-wide', 'Claude +20 
 const COMPOSER_WIDTH_MODES = Object.fromEntries(COMPOSER_WIDTH_STEPS.map(([mode, label], step) =>
   [mode, { label, next: COMPOSER_WIDTH_STEPS[(step + 1) % COMPOSER_WIDTH_STEPS.length][0] }]))
 const ASCII_BACKDROP_STORAGE_KEY = 'ascii-backdrop'
-// The palette cycles the empty session's backdrop; 'auto' follows the calendar
-// (seasonalAsciiScene), 'on' is the water glyphs (the stored value from when it
-// was a plain on/off toggle).
-const ASCII_BACKDROP_MODES = {
-  auto: { label: 'Seasonal', scene: null, next: 'on' },
-  on: { label: 'Water', scene: 'water', next: 'spring' },
-  spring: { label: 'Spring', scene: 'spring', next: 'summer' },
-  summer: { label: 'Summer', scene: 'summer', next: 'autumn' },
-  autumn: { label: 'Autumn', scene: 'autumn', next: 'winter' },
-  winter: { label: 'Winter', scene: 'winter', next: 'halloween' },
-  halloween: { label: 'Halloween', scene: 'halloween', next: 'christmas' },
-  christmas: { label: 'Christmas', scene: 'christmas', next: 'newyear' },
-  newyear: { label: 'New Year', scene: 'newyear', next: 'off' },
-  off: { label: 'Off', scene: null, next: 'auto' }
-}
-const ASCII_SEASON_CHECK_MS = 60 * 60 * 1000
 
 let pluginStorage = null
+let skinStorageReady = false
 
 // Claude's own face first (used when it is on this computer), then the system faces
 // Claude itself falls back to.
 const SYSTEM_FONT = `anthropic-sans, -apple-system, system-ui, "Segoe UI", sans-serif`
-const HERMES_FONT = SYSTEM_FONT
 
 const CLAUDE_THEME = {
   name: 'claude-chat',
@@ -90,8 +76,8 @@ const CLAUDE_THEME = {
     userBubble: '#212121',
     userBubbleBorder: '#212121'
   },
-  // Claude Code's dark terminal is Tokyo Night (measured #16161E surface,
-  // #787C99 text); the surface itself comes from --ui-terminal-surface-background.
+  // Claude Code's dark terminal text is Tokyo Night's (#787C99); its surface is
+  // the side panel's blue (--ui-terminal-surface-background = --cs-card-bg).
   darkTerminal: {
     foreground: '#787C99',
     cursor: '#C0CAF5',
@@ -122,9 +108,61 @@ const CLAUDE_THEME = {
 const MIC_MASK = `url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Cpath fill='black' d='M18.5848 13.4121C18.7715 12.9516 19.2961 12.7296 19.7567 12.916C20.217 13.1027 20.4391 13.6274 20.2528 14.0879C19.0405 17.0826 16.2438 19.2675 12.9003 19.6035V22C12.9003 22.4971 12.4969 22.9004 11.9999 22.9004C11.5029 22.9003 11.0995 22.497 11.0995 22V19.6035C7.75618 19.2673 4.96018 17.0823 3.74791 14.0879C3.56144 13.6272 3.78344 13.1026 4.244 12.916C4.70458 12.7298 5.22933 12.9517 5.41588 13.4121C6.46985 16.0157 9.02264 17.8496 12.0008 17.8496C14.9787 17.8493 17.531 16.0155 18.5848 13.4121ZM11.9999 1.34961C14.7061 1.34961 16.9003 3.5438 16.9003 6.25V10.7334C16.9003 13.4396 14.7061 15.6338 11.9999 15.6338C9.29371 15.6337 7.09947 13.4396 7.09947 10.7334V6.25C7.09947 3.54384 9.29372 1.34967 11.9999 1.34961ZM11.9999 3.15039C10.2878 3.15045 8.90025 4.53795 8.90025 6.25V10.7334C8.90025 12.4454 10.2878 13.8339 11.9999 13.834C13.7119 13.834 15.0995 12.4455 15.0995 10.7334V6.25C15.0995 4.53792 13.7119 3.15039 11.9999 3.15039Z'/%3E%3C/svg%3E")`
 // Claude Code's composer sends with an Enter glyph.
 const RETURN_MASK = `url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M20 5v5a4 4 0 0 1-4 4H5'/%3E%3Cpath d='M9 10l-4 4 4 4'/%3E%3C/svg%3E")`
+const SESSIONS_SWITCH_ICON = `url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16' fill='none' stroke='black' stroke-width='1.3' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M13.25 7.25c0 2.9-2.35 4.75-5.25 4.75-.75 0-1.45-.1-2.1-.35L2.75 13l.9-2.55C3.05 9.6 2.75 8.45 2.75 7.25 2.75 4.35 5.1 2.5 8 2.5s5.25 1.85 5.25 4.75z'/%3E%3C/svg%3E")`
+const BOTS_SWITCH_ICON = `url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16' fill='none' stroke='black' stroke-width='1.3' stroke-linecap='round' stroke-linejoin='round'%3E%3Crect x='2.75' y='5' width='10.5' height='8' rx='2'/%3E%3Cpath d='M8 5V2.75M1.25 8.5v1.5M14.75 8.5v1.5M6.25 10.75h3.5'/%3E%3Ccircle cx='8' cy='2.25' r='.5' fill='black'/%3E%3Ccircle cx='5.75' cy='8.25' r='.7' fill='black' stroke='none'/%3E%3Ccircle cx='10.25' cy='8.25' r='.7' fill='black' stroke='none'/%3E%3C/svg%3E")`
+const WORKING_DOTS = ['50% 0', '100% 50%', '50% 100%', '0 50%']
+  .map(position => `radial-gradient(circle, #D97757 1.3px, transparent 1.7px) ${position} / 4px 4px no-repeat`)
+  .join(', ')
+const HERMES_RESTING_PLACEHOLDERS = [
+  "What are we building?",
+  "Give Hermes a task",
+  "What's on your mind?",
+  "Describe what you need",
+  "What should we tackle?",
+  "Ask anything",
+  "Start with a goal",
+  "Send a follow-up",
+  "Send follow-up",
+  "Add more context",
+  "Refine the request",
+  "What's next?",
+  "Keep it going",
+  "Push it further",
+  "Adjust or continue"
+].map(text => `[data-placeholder="${text}"]`).join(', ')
+
+// Bar, app-switch and menu metrics: every sheet that uses them starts with
+// these, so each one stands alone.
+const GEOMETRY_CSS = `
+html[data-claude-chat-look='true'] {
+  --cs-bar-height: 45px;
+  --cs-bar-button-size: 28px;
+  --cs-bar-button-radius: 8px;
+  --cs-bar-icon-size: 20px;
+  --cs-bar-controls-top: calc((var(--cs-bar-height) - 1px - var(--cs-bar-button-size)) / 2);
+  --cs-bar-gap: 4px;
+  --cs-app-switch-width: 70px;
+  --cs-app-switch-padding: 1px;
+  --cs-app-switch-radius: 7px;
+  --cs-app-switch-segment-width: 34px;
+  --cs-app-switch-segment-height: 26px;
+  --cs-app-switch-segment-radius: 6px;
+  --cs-menu-radius: 14px;
+  --cs-menu-padding: 6px;
+  --cs-menu-item-height: 28px;
+  --cs-menu-item-padding: 4px 12px;
+  --cs-menu-item-radius: 8px;
+  --cs-menu-label-padding: 4px 12px;
+  --cs-menu-separator-margin: 4px 10px;
+  --cs-bar-padding-top: 8px;
+  --cs-bar-padding-bottom: 9px;
+  --titlebar-control-size: var(--cs-bar-button-size);
+  --titlebar-control-height: var(--cs-bar-button-size);
+}
+`
 
 // Palette data stays separate from the theme-inheriting layout rules.
-const BROWSER_PALETTE_CSS = `
+const BROWSER_PALETTE_CSS = `${GEOMETRY_CSS}
 /* Layout rules apply with any theme; colours come from tokens. The Claude
  Skin theme pins the measured Claude values, other themes map them to their
  own Hermes semantic colours. */
@@ -196,7 +234,7 @@ html[data-claude-chat-look='true']:not([data-hermes-theme='claude-chat']) {
   --cs-filter-edge: var(--ui-stroke-secondary, rgb(128 128 128 / 28%));
   --cs-card-gap: 0px;
   --cs-card-radius: 0px;
-  --cs-card-top: 35px;
+  --cs-card-top: calc(var(--cs-bar-height) - 1px);
   --cs-composer-edge: var(--ui-stroke-secondary, rgb(128 128 128 / 28%));
   --cs-composer-bg: var(--ui-editor-surface-background, Canvas);
   --cs-composer-well: transparent;
@@ -204,6 +242,8 @@ html[data-claude-chat-look='true']:not([data-hermes-theme='claude-chat']) {
   --cs-menu-edge: var(--ui-stroke-secondary, rgb(128 128 128 / 28%));
   --cs-menu-check: var(--dt-primary, CanvasText);
   --cs-menu-hover: var(--ui-row-hover-background, rgb(128 128 128 / 12%));
+  --cs-menu-highlight: var(--cs-menu-hover);
+  --cs-solid-hover: var(--ui-row-hover-background, rgb(128 128 128 / 12%));
   --cs-menu-shadow: rgb(0 0 0 / 25%);
   --cs-pane-active: var(--ui-row-active-background, rgb(128 128 128 / 20%));
   --cs-pane-active-glyph: var(--dt-primary, CanvasText);
@@ -219,8 +259,74 @@ html[data-claude-chat-look='true']:not([data-hermes-theme='claude-chat']) {
      light), whatever the surface. */
   --cs-quiet-hover: color-mix(in srgb, var(--cs-ink, currentColor) 7.5%, transparent);
 }
+html[data-claude-chat-look='true'][data-hermes-theme^='claude-chat-accent-'] {
+  --cs-card-bg: #FAF9F5;
+  --cs-card-edge: #DEDCD1;
+  --cs-file-tab: #E8E6DC;
+  --cs-file-divider: #DEDCD1;
+  --cs-filter-bg: #FFFFFF;
+  --cs-filter-edge: #DEDCD1;
+  --cs-card-gap: 6px;
+  --cs-card-radius: 12px;
+  --cs-card-top: var(--cs-bar-height);
+  --cs-composer-edge: #DEDCD1;
+  --cs-composer-bg: #FFFFFF;
+  --cs-composer-well: #F5F4ED;
+  --cs-menu-bg: #FFFFFF;
+  --cs-menu-edge: #DEDCD1;
+  --cs-menu-hover: var(--cs-menu-highlight);
+  --cs-menu-highlight: #E8E6DC;
+  --cs-solid-hover: #F0EEE6;
+  --cs-menu-shadow: rgb(20 20 19 / 12%);
+  --cs-pane-active: color-mix(in srgb, var(--dt-primary, #2A74CD) 14%, transparent);
+  --cs-pane-active-glyph: var(--dt-primary, #1F5FAD);
+  --cs-menu-check: var(--dt-primary, #2A74CD);
+  --cs-accent: var(--dt-primary, #2A74CD);
+  --cs-focus-glow: color-mix(in srgb, var(--dt-primary, #2A74CD) 52%, transparent);
+  --cs-code-text: #141413;
+  --cs-search-bg: #FFFFFF;
+  --cs-search-edge: #DEDCD1;
+  --cs-search-text: #73726C;
+  --cs-switch-thumb: #FFFFFF;
+  --cs-switch-track: #D6D4C9;
+  --cs-rail-divider: rgb(31 30 29 / 8%);
+  --cs-rail-ink: #575653;
+  --cs-tool-card: #E6E4DA;
+  --cs-quiet-hover: rgb(20 20 19 / 5%);
+}
+html[data-claude-chat-look='true'][data-hermes-theme^='claude-chat-accent-'][data-hermes-mode='dark'] {
+  --cs-card-bg: #1E1E1D;
+  --cs-card-edge: #30302E;
+  --cs-file-tab: #2A2A28;
+  --cs-file-divider: #2C2C2A;
+  --cs-filter-bg: #141413;
+  --cs-filter-edge: #373736;
+  --cs-composer-edge: #373736;
+  --cs-composer-bg: #20201F;
+  --cs-composer-well: #141413;
+  --cs-menu-bg: #20201F;
+  --cs-menu-edge: #373736;
+  --cs-menu-hover: var(--cs-menu-highlight);
+  --cs-menu-highlight: #313130;
+  --cs-solid-hover: #2A2A29;
+  --cs-menu-shadow: rgb(0 0 0 / 48%);
+  --cs-pane-active: color-mix(in srgb, var(--dt-primary, #6BA5E7) 22%, transparent);
+  --cs-pane-active-glyph: var(--dt-primary, #6BA5E7);
+  --cs-menu-check: var(--dt-primary, #6BA5E7);
+  --cs-accent: var(--dt-primary, #6BA5E7);
+  --cs-focus-glow: color-mix(in srgb, var(--dt-primary, #6BA5E7) 58%, transparent);
+  --cs-code-text: #F6F5F3;
+  --cs-search-bg: #252524;
+  --cs-search-edge: #373736;
+  --cs-search-text: #898781;
+  --cs-switch-thumb: #FAF9F5;
+  --cs-switch-track: #3D3D3A;
+  --cs-rail-divider: rgb(255 255 255 / 7%);
+  --cs-rail-ink: #A5A49A;
+  --cs-tool-card: #30302E;
+  --cs-quiet-hover: rgb(250 249 245 / 7.5%);
+}
 html[data-claude-chat-look='true'][data-hermes-theme='claude-chat'][data-hermes-mode='dark'] {
-  --cs-browser-bg: var(--cs-canvas);
   --cs-browser-tab: #111111;
   --cs-browser-divider: #292929;
   --cs-rail-divider: #292929;
@@ -243,11 +349,18 @@ html[data-claude-chat-look='true'][data-hermes-theme='claude-chat'] {
   --cs-switch-thumb: #FFFFFF;
   --cs-menu-bg: #FFFFFF;
   --cs-menu-edge: #E8E6DC;
-  --cs-menu-hover: #F0EEE6;
+  /* One menu highlight for every menu (ink 5 % | white 7.5 %, below). The
+     search dialog and the pane launcher menu keep their opaque grey. */
+  --cs-menu-hover: var(--cs-menu-highlight);
+  --cs-solid-hover: #F0EEE6;
   --cs-menu-check: #2A74CD;
   --cs-menu-shadow: rgb(20 20 19 / 12%);
   /* Claude's text-secondary, which its titlebar icons wear. */
   --cs-rail-ink: #52514E;
+  /* Claude's ghost hover / selected fills: the ink at 5 % / 10 % (Claude
+     bundle, 2026-11-29). The dark block pins its measured greys. */
+  --cs-rail-hover: color-mix(in srgb, var(--cs-ink) 5%, transparent);
+  --cs-rail-active: color-mix(in srgb, var(--cs-ink) 10%, transparent);
   --cs-quiet-hover: rgb(0 0 0 / 5%);
 }
 html[data-claude-chat-look='true'][data-hermes-theme='claude-chat'][data-hermes-mode='dark'] {
@@ -274,10 +387,16 @@ html[data-claude-chat-look='true'][data-hermes-theme='claude-chat'][data-hermes-
   --cs-switch-thumb: #343434;
   --cs-menu-bg: #20201F;
   --cs-menu-edge: #373736;
-  --cs-menu-hover: #2C2C2B;
+  --cs-menu-hover: var(--cs-menu-highlight);
+  --cs-solid-hover: #2C2C2B;
   --cs-menu-check: #2A74CD;
   --cs-menu-shadow: rgb(0 0 0 / 45%);
   --cs-quiet-hover: rgb(255 255 255 / 7.5%);
+  --cs-terminal-canvas: #101010;
+  --cs-terminal-ink: #E8E6E3;
+  --cs-terminal-prompt: #B8B5AE;
+  --cs-terminal-marker: #6E6B64;
+  --cs-terminal-dim: #8A8782;
 }
 /* Claude's text, hairline and hover levels are fixed greys; Hermes derives
  them from the foreground at partial alpha (so they shift with the surface
@@ -352,7 +471,7 @@ const CLAUDE_TREE_DEPTH_CSS = Array.from({ length: 24 }, (_, depth) => `html[dat
 // Claude Code desktop layout, active only with the bundled Claude Skin theme.
 // Hermes owns every element; these rules only restyle and hide secondary
 // details, never move React nodes.
-const CLAUDE_CODE_LAYOUT_CSS = `
+const CLAUDE_CODE_LAYOUT_CSS = `${GEOMETRY_CSS}
 /* Navigation rows: regular weight, quiet icons, Claude row radius. */
 html[data-claude-chat-look='true'][data-hermes-theme] {
   [data-tour='sessions-sidebar'] {
@@ -364,6 +483,7 @@ html[data-claude-chat-look='true'][data-hermes-theme] {
       /* Claude's comfortable rows: 14px (--df-row-font). Both apps run at the
       same OS scale and zoom 1, so its CSS px apply as they are. */
       font-size: 14px !important;
+      line-height: 21px !important;
       font-weight: 400 !important;
       color: var(--cs-rail-ink, var(--cs-ink)) !important;
     }
@@ -379,11 +499,11 @@ html[data-claude-chat-look='true'][data-hermes-theme] {
       margin-bottom: 1px;
     }
     /* The glyph sits centred in Claude's 28px leading slot after a 2px row inset
-     (--df-leading-slot, --df-row-px), so it starts 6px in and the label 38px in
-     (--df-row-gap 8px after the slot); the row's 1px border is part of the 6. */
+     (--df-leading-slot, --df-row-px), so it starts 8px in and the label 36px in;
+     the row's 1px border is part of the 8. */
     [data-sidebar='menu-button'][data-claude-has~="tour-sidebar-nav"] {
-      padding-left: 5px !important;
-      column-gap: 12px !important;
+      padding-left: 7px !important;
+      column-gap: 8px !important;
     }
     /* A section label (Pinned, Sessions) is a group band too: its centre 34px
      above its first row's (half a 32px band, the 2px stack gap, half a row). */
@@ -427,15 +547,15 @@ html[data-claude-chat-look='true'][data-hermes-theme] {
     }
     /* Claude's rows read just "New" and "Scheduled" (Hermes' own labels stay in
      the DOM). */
-    :is([data-tour='sidebar-nav-new-session'], [data-tour='sidebar-nav-cron']) {
+    :is([data-tour='sidebar-nav-new-session'], [data-tour='sidebar-nav-cron'], [data-tour='sidebar-nav-scheduled']) {
       font-size: 0 !important;
     }
     [data-tour='sidebar-nav-new-session']::before {
-      content: 'New';
+      content: var(--cs-text-nav-new, 'New');
       font-size: 14px;
     }
-    [data-tour='sidebar-nav-cron']::before {
-      content: 'Scheduled';
+    :is([data-tour='sidebar-nav-cron'], [data-tour='sidebar-nav-scheduled'])::before {
+      content: var(--cs-text-nav-scheduled, 'Scheduled');
       font-size: 14px;
     }
     div[data-claude-has~="search-field"] {
@@ -480,7 +600,7 @@ html[data-claude-chat-look='true'][data-hermes-theme] {
      the trailing session-list group: rows carry group/cron, and when collapsed it
      is the only trailing group without content, filters or a pin hint. */
     [data-sessions-mode] > [data-slot='sidebar-group']:has(.group\\/cron),
-    [data-sessions-mode] > [data-slot='sidebar-group'][class~='pb-1']:last-child:not(:has([data-slot='sidebar-group-content'], [aria-label='Filters'], .codicon-pin)),
+    [data-sessions-mode] > [data-slot='sidebar-group'][class~='pb-1']:last-child:not([data-claude-has~="sidebar-group-kept"]),
     div:has(> [data-slot='profile-rail']) {
       display: none !important;
     }
@@ -494,6 +614,7 @@ html:not([data-claude-chat-look='true']) [data-claude-account-menu] {
 }
 /* Sidebar "More": native themes show every native row and none of ours. */
 html:not([data-claude-chat-look='true']) [data-claude-nav-more],
+html:not([data-claude-chat-look='true']) [data-claude-sidebar-history],
 html:not([data-claude-chat-look='true']) [data-claude-sidebar-editor] {
   display: none !important;
 }
@@ -511,13 +632,14 @@ html[data-claude-chat-look='true'][data-hermes-theme] {
   [data-claude-nav-more-button] {
     display: flex !important;
     width: 100%;
-    height: 26px !important;
+    height: 32px !important;
     align-items: center;
     gap: 8px;
     border: 0;
     background: transparent;
+    border-radius: 8px !important;
     color: var(--cs-ink-3) !important;
-    font-size: 13px !important;
+    font-size: 14px !important;
     font-weight: 400 !important;
     text-align: left;
     cursor: pointer;
@@ -546,7 +668,7 @@ html[data-claude-chat-look='true'][data-hermes-theme] {
   [data-claude-sidebar-editor] {
     position: fixed;
     inset: 0;
-    z-index: var(--z-modal, 150);
+    z-index: var(--z-modal, 130);
     display: grid;
     place-items: center;
     background: rgb(0 0 0 / 45%);
@@ -647,7 +769,10 @@ html[data-claude-chat-look='true'][data-hermes-theme] {
   /* Gateways live in the account menu, so the statusbar switcher is visually
    hidden. It stays mounted and measurable: the account menu drives it. */
   [data-slot='statusbar'] [data-slot='connection-switcher'] {
-    position: absolute !important;
+    position: fixed !important;
+    top: auto !important;
+    bottom: 0 !important;
+    left: 0 !important;
     width: 1px !important;
     min-width: 0 !important;
     height: 1px !important;
@@ -670,7 +795,7 @@ html[data-claude-chat-look='true'][data-hermes-theme] {
   [data-claude-pane-tools] {
     display: flex;
     align-items: center;
-    gap: 4px;
+    gap: var(--cs-bar-gap);
     padding-right: 13px;
     -webkit-app-region: no-drag;
   }
@@ -678,33 +803,60 @@ html[data-claude-chat-look='true'][data-hermes-theme] {
     font-size: 16px;
   }
   /* Claude's sidebar group labels and empty-pane notes are sentence case, not
-   10px spaced capitals: labels 13px on 18px lines in regular weight
-   (--df-group-font, comfortable), "No changes to show" 13px. */
+   10px spaced capitals: labels 13px on 20px lines in regular weight (Claude
+   bundle, 2026-11-29), "No changes to show" 13px. */
   [data-tour='sessions-sidebar'] {
     .group\\/workspace button > span.uppercase,
     [class~='group/section-label'] > span:first-child,
     [class~='group/section-label'] > span:first-child > span:last-child {
       font-size: 13px !important;
-      line-height: 18px !important;
+      line-height: 20px !important;
       font-weight: 400 !important;
       letter-spacing: normal !important;
       text-transform: none !important;
       color: var(--cs-ink-3) !important;
     }
-    /* A date group sits on a 32px band (--df-group-band-h: the row height) 8px
-     below the rows above it (--df-group-band-mt: 10px less the stack gap), with no
-     rule after it; the label brightens under the pointer. Its label is flush
-     with the section labels and the row titles (x 18), as Claude's group
-     labels all are. */
+    /* Every group header (Pinned, Sessions, a date group) is one 28px band, with
+     its action buttons shown only while it is hovered or has the keyboard. A
+     date group sits 8px below the rows above it (--df-group-band-mt: 10px less
+     the stack gap), with no rule after it; the label brightens under the
+     pointer. Its label is flush with the section labels and the row titles
+     (x 18), as Claude's group labels all are. */
+    [class~='group/section'] {
+      box-sizing: border-box;
+      height: 28px;
+      align-items: center !important;
+      padding-block: 0 !important;
+    }
     [class~='group/workspace'][class~='select-none'][class~='pt-2'] {
       box-sizing: border-box;
       flex-shrink: 0;
-      height: 32px;
+      align-items: center !important;
+      height: 28px;
       margin-top: 8px;
       padding: 0 8px !important;
     }
+    :is([class~='group/section'], [class~='group/workspace'][class~='select-none']) {
+      > div:last-child > :is(button, [class~='size-6']),
+      > button[data-slot='tooltip-trigger'] {
+        width: 24px !important;
+        height: 24px !important;
+        border-radius: 6px !important;
+        opacity: 0;
+        transition: opacity 120ms cubic-bezier(.32, .72, 0, 1);
+      }
+      &:is(:hover, :has(:focus-visible), :has(> div:last-child [aria-expanded='true'], > button[data-slot='tooltip-trigger'][data-state='open'])) {
+        > div:last-child > :is(button, [class~='size-6']),
+        > button[data-slot='tooltip-trigger'] {
+          opacity: 1;
+        }
+      }
+    }
     [class~='group/workspace'][class~='select-none'][class~='pt-2'] span[aria-hidden='true'][class~='h-px'] {
       visibility: hidden;
+    }
+    [class~='group/workspace'][class~='select-none'][class~='pt-2'] button[aria-expanded='false'] > i.codicon-chevron-right {
+      opacity: 1;
     }
     [class~='group/workspace'][class~='select-none'][class~='pt-2']:hover span[class~='uppercase'] {
       color: var(--cs-rail-ink, var(--cs-ink-2)) !important;
@@ -715,7 +867,7 @@ html[data-claude-chat-look='true'][data-hermes-theme] {
       font-size: 0 !important;
     }
     [class~='group/workspace'] button:is([aria-label='Hide Earlier today sessions'], [aria-label='Show Earlier today sessions']) > span[class~='uppercase']::before {
-      content: 'Today';
+      content: var(--cs-text-today, 'Today');
       font-size: 13px;
     }
   }
@@ -726,15 +878,831 @@ html[data-claude-chat-look='true'][data-hermes-theme] {
     text-transform: none !important;
   }
   [data-claude-pane-tool] > svg[data-claude-pane-glyph] {
+    width: var(--cs-bar-icon-size);
+    height: var(--cs-bar-icon-size);
+    flex: none;
+  }
+  /* Claude's bar has one side panel toggle; the panes are picked in the panel.
+   (The ⋯ menu of Hermes' own layout tools is not drawn either.)
+   shortcut: ⋯ and its menu code stay mounted but hidden; delete them once nobody wants Layout/HUD/Swap back. */
+  [data-claude-pane-tools] > :is([data-claude-pane-tool='terminal'], [data-claude-pane-tool='diff'], [data-claude-pane-tool='globe'], [data-claude-pane-tool='folder'], [data-claude-pane-tool='more']) {
+    display: none !important;
+  }
+  /* The side panel's header rides on the panel (left and width set by
+   installClaudePaneTools): its tabs, ⌄ and +. */
+  [data-claude-side-tabs] {
+    position: fixed;
+    top: calc((var(--cs-bar-height, 45px) - var(--cs-bar-button-size, 28px)) / 2);
+    z-index: 30;
+    display: flex;
+    align-items: center;
+    gap: 4px;
+    min-width: 0;
+    height: var(--cs-bar-button-size, 28px);
+    overflow: hidden;
+    -webkit-app-region: no-drag;
+  }
+  /* The strip lets the pointer through where it holds nothing of its own (its
+   slot under the shown pane's lifted tabs, the gaps); its buttons take it. */
+  [data-claude-side-tabs] {
+    pointer-events: none;
+  }
+  [data-claude-side-tabs] > :not([data-claude-side-tab-list]),
+  [data-claude-side-tab-list] > :not([data-claude-lifted-slot]) {
+    pointer-events: auto;
+  }
+  [data-claude-side-tab-list] {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+    min-width: 0;
+  }
+  [data-claude-side-tab] {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    flex: 0 1 auto;
+    min-width: 0;
+    max-width: 180px;
+    height: 28px;
+    padding: 0 6px 0 8px;
+    border: 1px solid transparent;
+    border-radius: 8px;
+    background: transparent;
+    color: var(--cs-ink-2, var(--cs-ink));
+    font-size: 14px;
+    cursor: pointer;
+    > svg {
+      width: 16px;
+      height: 16px;
+      flex: none;
+    }
+    > span {
+      overflow: hidden;
+      white-space: nowrap;
+      text-overflow: ellipsis;
+    }
+    /* Every tab shows its close, not only on hover. */
+    > [data-claude-tab-close] {
+      width: 14px;
+      height: 14px;
+      opacity: 0.7;
+    }
+  }
+  [data-claude-side-tab]:hover {
+    background: var(--cs-quiet-hover);
+  }
+  /* The shown tab: the same rimmed pill as a lifted tab. */
+  [data-claude-side-tab][aria-selected='true'] {
+    border-color: var(--cs-filter-edge, var(--cs-card-edge));
+    background: var(--cs-filter-bg, var(--cs-pressed));
+    color: var(--cs-ink);
+  }
+  [data-claude-side-tab] > [data-claude-tab-close]:hover {
+    opacity: 1;
+  }
+  /* A tab row has a fourth cell, its close: on the picker's three columns it
+   wrapped onto a second grid row and hung below the menu. */
+  [data-claude-picker-item][data-claude-tab-row] {
+    grid-template-columns: 16px minmax(0, 1fr) auto 14px;
+  }
+  [data-claude-tab-row] > [data-claude-tab-close] {
+    width: 14px;
+    height: 14px;
+    visibility: visible;
+    color: var(--cs-ink-3, var(--cs-ink));
+  }
+  [data-claude-tab-row] [data-claude-menu-check] {
+    display: block;
+    width: 14px;
+    height: 14px;
+    color: var(--cs-menu-check);
+    stroke-width: 1.6;
+  }
+  [data-claude-picker-room] {
+    margin-right: var(--cs-panel-width) !important;
+  }
+  /* Claude's ☰ (session details) moves to the conversation's own header while
+   the side panel is open; closed, it sits beside the panel toggle. */
+  &[data-claude-panel-frame] [data-claude-pane-tool='details']:not(#claude-details-tool) {
+    position: fixed !important;
+    top: calc((var(--cs-bar-height, 45px) - var(--cs-bar-button-size, 28px)) / 2) !important;
+    right: calc(var(--cs-panel-width) + 10px) !important;
+    z-index: 30 !important;
+    -webkit-app-region: no-drag;
+  }
+  /* The conversation header's drag region comes later in the DOM and would
+   win over the ☰'s no-drag, so the OS took a real click for a window drag;
+   this hole sits at the end of body, where its no-drag wins. */
+  [data-claude-details-hole] {
+    display: none;
+  }
+  &[data-claude-panel-frame] [data-claude-details-hole] {
+    display: block;
+    position: fixed;
+    top: calc((var(--cs-bar-height, 45px) - var(--cs-bar-button-size, 28px)) / 2);
+    right: calc(var(--cs-panel-width) + 10px);
+    width: var(--cs-bar-button-size, 28px);
+    height: var(--cs-bar-button-size, 28px);
+    pointer-events: none;
+    -webkit-app-region: no-drag;
+  }
+  /* The frame: whichever pane's column shows takes the panel's one width at the
+   right edge (the others are parked out of the row), so switching moves nothing.
+   The columns stay in Hermes' row: its terminal and browser layers are anchored
+   to them. (The id test outranks the columns' own flex widths.) */
+  &[data-claude-panel-frame] [data-claude-panel-pane]:not([data-claude-tab-hidden]):not(#claude-panel-frame) {
+    flex: 0 0 var(--cs-panel-width) !important;
+    width: var(--cs-panel-width) !important;
+    min-width: 0 !important;
+    max-width: none !important;
+  }
+  /* With Changes / Files behind their tab, the shown terminal takes the whole
+   column (the id test outranks its 40% or dragged height). */
+  [data-tree-split] > [data-claude-tab-hidden] + div:has(> [data-tree-group='grp-terminal']):not(#claude-terminal-fill) {
+    flex: 1 1 0% !important;
+    max-height: none !important;
+  }
+  /* The shown pane's own tabs in the bar row (left set by installClaudePaneTools);
+   the id test outranks the cards' tab strip layout. */
+  [data-claude-lifted-tabs]:not(#claude-lifted-tabs) {
+    position: fixed !important;
+    top: calc((var(--cs-bar-height, 45px) - var(--cs-bar-button-size, 28px)) / 2) !important;
+    left: var(--cs-lifted-left, 0px) !important;
+    z-index: 30 !important;
+    max-width: var(--cs-lifted-max, 50vw) !important;
+    height: var(--cs-bar-button-size, 28px) !important;
+    display: flex !important;
+    align-items: center !important;
+    overflow: hidden !important;
+    -webkit-app-region: no-drag;
+    [role='tablist'] {
+      min-width: 0 !important;
+      flex: 0 1 auto !important;
+      overflow: hidden !important;
+    }
+  }
+  /* Claude's shown tab: a pill with its own rim on the panel's blue. */
+  [data-claude-lifted-tabs]:not(#claude-lifted-tabs) [role='tab'][aria-selected='true']:not(#claude-lifted-tab) {
+    height: var(--cs-bar-button-size, 28px) !important;
+    border: 1px solid var(--cs-filter-edge, var(--cs-card-edge)) !important;
+    border-radius: 8px !important;
+    background: var(--cs-filter-bg, var(--cs-pressed)) !important;
+    box-sizing: border-box !important;
+    padding: 0 6px 0 8px !important;
+    gap: 6px !important;
+    font-size: 14px !important;
+    font-weight: 400 !important;
+    /* Hermes' tab never shrinks: past --cs-lifted-max its close was clipped and
+     sat under the ⌄ / + beside it. Shrunk, the name truncates and the × stays. */
+    flex-shrink: 1 !important;
+    min-width: 0 !important;
+    max-width: 100% !important;
+    overflow: hidden !important;
+    > .pane-tab-content {
+      min-width: 0 !important;
+      flex: 1 1 0% !important;
+      overflow: hidden !important;
+    }
+    /* (A blank browser tab keeps its name hidden at 0px; its ::after reads New tab.) */
+    &:not([data-claude-blank]) > .pane-tab-content span.truncate {
+      font-size: 14px !important;
+      line-height: 21px !important;
+      font-weight: 400 !important;
+    }
+    /* Its close sits in the row as a chip's does (14px, always shown, a plain x). */
+    > span[data-claude-has~='tab-close'] {
+      position: static !important;
+      inset: auto !important;
+      display: flex !important;
+      flex: none !important;
+      width: 14px !important;
+      height: 14px !important;
+      opacity: 0.7 !important;
+      pointer-events: auto !important;
+      > button {
+        width: 14px !important;
+        height: 14px !important;
+        min-width: 0 !important;
+        padding: 0 !important;
+        background: transparent !important;
+        border-radius: 0 !important;
+        color: var(--cs-ink-2, currentColor) !important;
+        > svg {
+          width: 14px !important;
+          height: 14px !important;
+        }
+      }
+    }
+  }
+  /* The lifted tab's label ::after (the browser's "New tab") reads at the chips' size. */
+  [data-claude-lifted-tabs]:not(#claude-lifted-tabs) [role='tab']:not(#claude-lifted-tab) span.truncate::after {
+    font-size: 14px !important;
+  }
+  [data-claude-lifted-tabs]:not(#claude-lifted-tabs) [role='tab']:not(#claude-lifted-tab)::before {
+    content: '' !important;
+    display: block !important;
+    position: static !important;
+    flex: none;
+    width: 16px !important;
+    height: 16px !important;
+    margin: 0 !important;
+    background: currentColor !important;
+    mask: var(--cs-lifted-icon) center / contain no-repeat;
+  }
+  /* (Hermes' tab content keeps its own inset; the pill's gap is the spacing.) */
+  [data-claude-lifted-tabs]:not(#claude-lifted-tabs) [role='tab']:not(#claude-lifted-tab) > .pane-tab-content {
+    padding: 0 !important;
+    margin: 0 !important;
+  }
+  /* One + only (Claude's, the pane list): the card's new-tab + goes with its tabs. */
+  :is([data-claude-lifted-tabs] ~ *, [data-claude-lifted-tabs]) button[aria-label='New tab'],
+  [data-claude-lifted-tabs] ~ button[aria-label='New tab'] {
+    display: none !important;
+  }
+  /* The browser's tab × closes it, and the bar holds its expand (until expanded:
+   the card's own then steps back out). */
+  [data-claude-terminal-header='browser-actions'] [data-claude-terminal-action='close'] {
+    display: none !important;
+  }
+  [data-claude-terminal-header='browser-actions'] [data-claude-expand-target='browser'] {
+    display: none !important;
+  }
+  /* Claude's "Show session": the expanded panel's way back, in words. */
+  [data-claude-pane-tool='expand'][data-claude-wide] {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    width: auto !important;
+    height: var(--cs-bar-button-size, 28px) !important;
+    padding: 0 8px !important;
+    font-size: 14px;
+    white-space: nowrap;
+    > svg {
+      width: 16px;
+      height: 16px;
+    }
+  }
+  /* The docked terminal's … in the bar; its expand is the bar's, its close the tab's. */
+  [data-claude-lifted-actions]:not(#claude-lifted-actions) {
+    position: fixed !important;
+    top: calc((var(--cs-bar-height, 45px) - var(--cs-bar-button-size, 28px)) / 2) !important;
+    right: var(--cs-lifted-actions-right, 0px) !important;
+    z-index: 30 !important;
+    display: flex !important;
+    gap: 4px !important;
+    -webkit-app-region: no-drag;
+    > :is([data-claude-terminal-action='expand'], [data-claude-terminal-action='close']) {
+      display: none !important;
+    }
+  }
+  /* The terminal under the bar, as in Claude: a hairline below the tabs, then the
+   text 12px down and in (Hermes' terminal layer follows this anchor box). */
+  [data-tree-group='grp-terminal'] > [data-claude-bare-header]:not(#claude-bare-header):not(#claude-bare-row):not(#claude-terminal-rule) {
+    position: absolute !important;
+    top: var(--cs-bar-height, 45px) !important;
+    left: 0 !important;
+    right: 0 !important;
+    border-top: 1px solid var(--cs-file-divider, var(--cs-card-edge)) !important;
+  }
+  [data-tree-group='grp-terminal'] > [data-claude-bare-header] ~ [data-zone-body] [style*='anchor-name'] {
+    /* (The box is placed below Hermes' 34px header row, not the zone's top.) */
+    top: calc(var(--cs-bar-height, 45px) + 12px - 34px) !important;
+    left: 4px !important;
+  }
+  /* Changes' header is its toolbar (as the browser's address row): 36px, a hairline. */
+  &[data-claude-panel-frame] [data-claude-changes-header] {
+    height: 36px !important;
+    border-bottom: 1px solid var(--cs-file-divider, var(--cs-card-edge));
+    [data-claude-changes-title],
+    [data-claude-changes-tools] > :is([data-claude-changes-action='expand'], [data-claude-changes-action='close']) {
+      display: none !important;
+    }
+  }
+  /* A header row emptied into the bar and the URL row takes no height. */
+  [data-claude-bare-header]:not(#claude-bare-header):not(#claude-bare-row) {
+    height: 0 !important;
+    min-height: 0 !important;
+    padding: 0 !important;
+    border: 0 !important;
+    overflow: visible !important;
+  }
+  &[data-claude-terminal-parked] [data-persistent-terminal] {
+    visibility: hidden !important;
+  }
+  /* The column holding the floating terminal folds to nothing where it is. */
+  [data-claude-float-fold]:not(#claude-float-fold) {
+    flex: 0 0 0px !important;
+    width: 0 !important;
+    min-width: 0 !important;
+    max-width: 0 !important;
+    overflow: visible !important;
+    border: 0 !important;
+  }
+  /* A pane behind another tab stays open and sized, only out of sight. */
+  [data-claude-tab-hidden] {
+    position: absolute !important;
+    top: 0 !important;
+    left: -30000px !important;
+    width: 640px !important;
+    height: 480px !important;
+    pointer-events: none !important;
+  }
+  /* Claude's floating terminal: over the conversation's top left corner. */
+  [data-claude-floating-terminal] {
+    position: fixed !important;
+    top: var(--cs-float-top, 56px) !important;
+    left: var(--cs-float-left, 248px) !important;
+    z-index: 35 !important;
+    display: flex !important;
+    flex-direction: column !important;
+    flex: none !important;
+    box-sizing: border-box !important;
+    width: var(--cs-float-width, 320px) !important;
+    min-width: 0 !important;
+    max-width: none !important;
+    height: var(--cs-float-height, 240px) !important;
+    border: 1px solid var(--cs-card-edge, var(--cs-edge));
+    border-radius: 12px;
+    background: var(--cs-card);
+    box-shadow: var(--cs-pop-shadow);
+    overflow: hidden !important;
+    > [role='separator'] {
+      display: none !important;
+    }
+    /* Its bottom right corner resizes it (installClaudePaneTools). */
+    &::after {
+      content: '';
+      position: absolute;
+      right: 2px;
+      bottom: 2px;
+      z-index: 1;
+      width: 12px;
+      height: 12px;
+      cursor: nwse-resize;
+      background: currentColor;
+      opacity: .5;
+      mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 12 12' fill='none' stroke='black' stroke-width='1.25' stroke-linecap='round'%3E%3Cpath d='M10.5 4.5 4.5 10.5M10.5 8 8 10.5'/%3E%3C/svg%3E") center / 12px no-repeat;
+    }
+    /* (The id test outranks the docked card's gap, top band and rim.) */
+    > [data-tree-group]:not(#claude-floating-terminal) {
+      flex: 1 1 auto !important;
+      min-height: 0 !important;
+      margin: 0 !important;
+      border: 0 !important;
+      border-radius: 0 !important;
+    }
+    /* Claude's small window: switcher, expand and close only. */
+    [data-claude-terminal-action='more'] {
+      display: none !important;
+    }
+    /* Its header moves it (installClaudePaneTools), shown by a grip; its buttons stay buttons. */
+    > [data-tree-group] > [data-panel-header] {
+      cursor: move;
+      :is([data-zone-tabstrip], [role='tab']) {
+        cursor: move !important;
+      }
+      [data-zone-tabstrip] {
+        padding-left: 8px !important;
+      }
+      [data-zone-tabstrip]::before {
+        content: '';
+        flex: none;
+        align-self: center;
+        width: 16px;
+        height: 16px;
+        background: currentColor;
+        opacity: .6;
+        mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Ccircle cx='6' cy='4' r='1.1'/%3E%3Ccircle cx='10' cy='4' r='1.1'/%3E%3Ccircle cx='6' cy='8' r='1.1'/%3E%3Ccircle cx='10' cy='8' r='1.1'/%3E%3Ccircle cx='6' cy='12' r='1.1'/%3E%3Ccircle cx='10' cy='12' r='1.1'/%3E%3C/svg%3E") center / 16px no-repeat;
+      }
+    }
+    /* Floating, Expand docks the terminal back: Claude's dock icon, not the arrows. */
+    [data-claude-terminal-action='expand'] {
+      > svg {
+        display: none !important;
+      }
+      &::before {
+        content: '';
+        width: 16px;
+        height: 16px;
+        background: currentColor;
+        mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16' fill='none' stroke='black' stroke-width='1.25' stroke-linecap='round' stroke-linejoin='round'%3E%3Crect x='2.75' y='3.25' width='10.5' height='9.5' rx='1.5'/%3E%3Cpath d='M9.75 3.25v9.5M4.25 8h3.5M6.25 6 8.25 8l-2 2'/%3E%3C/svg%3E") center / 16px no-repeat;
+      }
+    }
+  }
+  /* Hermes anchors its terminal host to the zone, and an anchor inside a fixed box
+   cannot be reached: floating, the host is placed on the card's body itself
+   (below its 45px header and the 1px rim, above a 12px foot for the resize
+   corner), where Hermes reads it from. */
+  &[data-claude-terminal-float] [data-pane-host='terminal']:not(#claude-floating-host) {
+    position: fixed !important;
+    top: calc(var(--cs-float-top, 56px) + 46px) !important;
+    left: calc(var(--cs-float-left, 248px) + 1px) !important;
+    width: calc(var(--cs-float-width, 320px) - 2px) !important;
+    height: calc(var(--cs-float-height, 240px) - 59px) !important;
+  }
+  /* Hermes draws the terminal in its own fixed layer (z 4) that follows the
+   zone's body; floating, that layer must sit above the card (z 35). */
+  &[data-claude-terminal-float] [data-persistent-terminal] {
+    z-index: 36 !important;
+  }
+  /* Claude's terminal header has no new-terminal +; Hermes' Ctrl+Shift+\` opens one. */
+  [data-claude-terminal-header='add'] {
+    display: none !important;
+  }
+  [data-claude-pane-picker] {
+    position: fixed;
+    right: 0;
+    z-index: 20;
+    box-sizing: border-box;
+    width: var(--cs-panel-width);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    border-left: 1px solid var(--cs-card-edge, var(--cs-edge));
+    background: var(--cs-card-bg);
+    /* The bar's bottom rule, on the conversation header's row. */
+    background-image: linear-gradient(transparent calc(var(--cs-bar-height, 45px) - 1px), var(--cs-edge) 0 var(--cs-bar-height, 45px), transparent 0);
+  }
+  [data-claude-picker-sash] {
+    position: absolute;
+    top: 0;
+    bottom: 0;
+    left: -4px;
+    width: 8px;
+    cursor: col-resize;
+  }
+  [data-claude-picker-list] {
+    display: grid;
+    gap: 2px;
+    width: min(260px, calc(100% - 32px));
+  }
+  [data-claude-picker-item] {
+    display: grid;
+    grid-template-columns: 16px minmax(0, 1fr) auto;
+    align-items: center;
+    gap: 8px;
+    height: 32px;
+    padding: 0 8px;
+    border: 0;
+    border-radius: 8px;
+    background: transparent;
+    color: var(--cs-ink);
+    font-size: 14px;
+    text-align: left;
+    cursor: pointer;
+  }
+  [data-claude-picker-item] > svg {
     width: 16px;
     height: 16px;
+  }
+  [data-claude-picker-item]:is(:hover, :focus-visible):not([aria-disabled='true']) {
+    background: var(--cs-quiet-hover);
+  }
+  [data-claude-picker-item][aria-disabled='true'] {
+    opacity: 0.45;
+    cursor: default;
+  }
+  [data-claude-picker-keys] {
+    color: var(--cs-ink-3, color-mix(in srgb, var(--cs-ink) 55%, transparent));
+    font-size: 12px;
+  }
+  /* The skin's own panes (Side chat, Background tasks) on the panel frame,
+   below the bar, as the empty panel sits. */
+  [data-claude-side-pane] {
+    position: fixed;
+    right: 0;
+    z-index: 20;
+    box-sizing: border-box;
+    width: var(--cs-panel-width);
+    display: flex;
+    flex-direction: column;
+    padding-top: var(--cs-bar-height, 45px);
+    border-left: 1px solid var(--cs-card-edge, var(--cs-edge));
+    background: var(--cs-card-bg);
+    background-image: linear-gradient(transparent calc(var(--cs-bar-height, 45px) - 1px), var(--cs-edge) 0 var(--cs-bar-height, 45px), transparent 0);
+    color: var(--cs-ink);
+    font-size: 14px;
+  }
+  [data-claude-side-empty] {
+    display: flex;
+    flex: 1 1 auto;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 4px;
+    padding: 24px;
+    text-align: center;
+    > p {
+      max-width: 36ch;
+      margin: 0;
+      font-size: 13px;
+    }
+    > p + p {
+      font-size: 12px;
+      color: var(--cs-ink-3);
+    }
+  }
+  :is([data-claude-tasks], [data-claude-plan], [data-claude-runs]) {
+    display: flex;
+    flex: 1 1 auto;
+    flex-direction: column;
+    gap: 12px;
+    min-height: 0;
+    padding: 12px;
+    overflow-y: auto;
+  }
+  [data-claude-plan-head] {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 0 4px;
+    font-size: 13px;
+    color: var(--cs-ink-3);
+    font-variant-numeric: tabular-nums;
+  }
+  [data-claude-plan-row],
+  [data-claude-run-row] {
+    display: flex;
+    align-items: flex-start;
+    gap: 10px;
+    padding: 10px 12px;
+    border-radius: 10px;
+    background: var(--cs-pressed, var(--cs-quiet-hover));
+    font-size: 13px;
+    line-height: 19px;
+    color: var(--cs-ink);
+  }
+  [data-claude-plan-row][data-status='completed'] > span:nth-child(2),
+  [data-claude-plan-row][data-status='cancelled'] > span:nth-child(2) {
+    color: var(--cs-ink-3);
+    text-decoration: line-through;
+  }
+  [data-claude-plan-mark] {
     flex: none;
+    color: var(--cs-ink-3);
+  }
+  [data-claude-plan-row][data-status='in_progress'] [data-claude-plan-mark] {
+    color: var(--cs-ink);
+  }
+  [data-claude-plan-badge],
+  [data-claude-run-meta] {
+    margin-left: auto;
+    flex: none;
+    font-size: 12px;
+    color: var(--cs-ink-3);
+    font-variant-numeric: tabular-nums;
+  }
+  [data-claude-run-row][data-error='true'] [data-claude-run-meta] {
+    color: var(--cs-tone-ec7e7e, var(--cs-danger));
+  }
+  [data-claude-task-group] {
+    display: grid;
+    gap: 6px;
+  }
+  [data-claude-task-group-title] {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    padding: 4px;
+    border: 0;
+    background: transparent;
+    color: var(--cs-ink-3);
+    font: inherit;
+    font-size: 13px;
+    text-align: left;
+    > svg {
+      width: 14px;
+      height: 14px;
+    }
+    &[aria-expanded='false'] > svg {
+      transform: rotate(-90deg);
+    }
+  }
+  button[data-claude-task-group-title] {
+    cursor: pointer;
+  }
+  [data-claude-task] {
+    border-radius: 10px;
+    background: var(--cs-pressed, var(--cs-quiet-hover));
+  }
+  [data-claude-task-head] {
+    display: grid;
+    grid-template-columns: 14px minmax(0, 1fr) auto;
+    align-items: center;
+    gap: 10px;
+    width: 100%;
+    min-height: 44px;
+    padding: 0 14px;
+    border: 0;
+    background: transparent;
+    color: var(--cs-ink);
+    font: inherit;
+    text-align: left;
+    cursor: pointer;
+    > svg {
+      width: 14px;
+      height: 14px;
+      color: var(--cs-ink-3);
+      transform: rotate(-90deg);
+    }
+    &[aria-expanded='true'] > svg {
+      transform: none;
+    }
+  }
+  [data-claude-task-title] {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  [data-claude-task-end] {
+    color: var(--cs-ink-3);
+    font-size: 13px;
+    font-variant-numeric: tabular-nums;
+    &[data-tone='failed'] {
+      color: var(--cs-tone-ec7e7e, #EC7E7E);
+    }
+  }
+  [data-claude-task-detail] {
+    display: grid;
+    gap: 6px;
+    padding: 0 14px 12px 38px;
+    font-size: 13px;
+    color: var(--cs-ink-2, var(--cs-ink));
+  }
+  [data-claude-task-line] {
+    display: flex;
+    gap: 8px;
+    > span:first-child {
+      color: var(--cs-ink-3);
+    }
+  }
+  [data-claude-task-summary] {
+    white-space: pre-wrap;
+  }
+  [data-claude-task-output] {
+    max-height: 160px;
+    margin: 0;
+    overflow: auto;
+    font-family: var(--cs-mono, ui-monospace, monospace);
+    font-size: 12px;
+    white-space: pre-wrap;
+  }
+  [data-claude-task-stop] {
+    justify-self: start;
+    padding: 2px 10px;
+    border: 1px solid var(--cs-card-edge, var(--cs-edge));
+    border-radius: 6px;
+    background: transparent;
+    color: var(--cs-ink);
+    font: inherit;
+    cursor: pointer;
+  }
+  [data-claude-side-chat] {
+    display: flex;
+    flex: 1 1 auto;
+    flex-direction: column;
+    min-height: 0;
+  }
+  [data-claude-side-chat-log] {
+    display: flex;
+    flex: 1 1 auto;
+    flex-direction: column;
+    gap: 10px;
+    min-height: 0;
+    padding: 16px;
+    overflow-y: auto;
+    line-height: 1.5;
+  }
+  [data-claude-side-chat-question] {
+    align-self: flex-end;
+    max-width: 85%;
+    padding: 8px 12px;
+    border-radius: 12px;
+    background: var(--cs-pressed, var(--cs-quiet-hover));
+    white-space: pre-wrap;
+  }
+  [data-claude-side-chat-answer] {
+    white-space: pre-wrap;
+    > :is(p, ul, ol, pre) {
+      margin: 0;
+    }
+    > * + * {
+      margin-top: 8px;
+    }
+    > :is(ul, ol) {
+      padding-left: 20px;
+      white-space: normal;
+    }
+    > :is(ul, ol) > li {
+      white-space: pre-wrap;
+    }
+    :is(p, li) > code {
+      padding: 1px 4px;
+      border-radius: 4px;
+      background: var(--cs-pressed, var(--cs-quiet-hover));
+      font-family: var(--cs-mono, ui-monospace, monospace);
+      font-size: 0.9em;
+    }
+    > pre {
+      padding: 8px 10px;
+      overflow-x: auto;
+      border-radius: 8px;
+      background: var(--cs-pressed, var(--cs-quiet-hover));
+      font-family: var(--cs-mono, ui-monospace, monospace);
+      font-size: 0.9em;
+      white-space: pre;
+    }
+    &[data-tone='failed'] {
+      color: var(--cs-tone-ec7e7e, #EC7E7E);
+    }
+  }
+  [data-claude-side-chat-composer] {
+    display: flex;
+    align-items: flex-end;
+    gap: 8px;
+    margin: 0 12px 12px;
+    padding: 8px 8px 8px 12px;
+    border: 1px solid var(--cs-card-edge, var(--cs-edge));
+    border-radius: 12px;
+  }
+  [data-claude-side-chat-input] {
+    flex: 1 1 auto;
+    min-height: 24px;
+    max-height: 160px;
+    padding: 2px 0;
+    border: 0;
+    outline: 0;
+    background: transparent;
+    color: var(--cs-ink);
+    font: inherit;
+    resize: none;
+  }
+  [data-claude-side-chat-send] {
+    flex: none;
+    width: 28px;
+    height: 28px;
+    border: 0;
+    border-radius: 8px;
+    background: var(--cs-accent, var(--cs-ink));
+    color: var(--cs-card-bg);
+    font: inherit;
+    font-weight: 600;
+    cursor: pointer;
+    &:disabled {
+      opacity: 0.4;
+      cursor: default;
+    }
+  }
+  /* The + menu: the same rows in Claude's menu card below the button. */
+  [data-claude-pane-picker='menu'] {
+    z-index: 60;
+    /* (Placed by its left edge: the empty panel's right: 0 would stretch it.) */
+    right: auto;
+    width: auto;
+    height: auto;
+    display: block;
+    padding: var(--cs-menu-padding, 6px);
+    border: 0;
+    border-radius: var(--cs-menu-radius, 14px);
+    background: var(--cs-menu-bg);
+    box-shadow: var(--cs-overlay-edge, inset 0 0 0 1px var(--cs-menu-edge)), var(--cs-pop-shadow);
+    /* Claude's menu rows, as in every other menu (--cs-menu-*). */
+    [data-claude-picker-list] {
+      gap: 0;
+      width: 260px;
+    }
+    [data-claude-picker-item] {
+      height: var(--cs-menu-item-height);
+      padding: var(--cs-menu-item-padding);
+      border-radius: var(--cs-menu-item-radius);
+      line-height: 20px;
+    }
+    [data-claude-picker-item]:is(:hover, :focus-visible):not([aria-disabled='true']) {
+      background: var(--cs-solid-hover);
+    }
   }
   /* Measured from Claude Code: an open pane's toggle is #032042 with a blue
    glyph; the open overflow menu button is #262626. */
   [data-claude-pane-tool] {
-    border-radius: 6px !important;
+    border-radius: var(--cs-bar-button-radius) !important;
     color: var(--cs-rail-ink, var(--cs-ink-2)) !important;
+  }
+  &:has([data-claude-ascii-host]) [data-claude-pane-tool='diff']:not([aria-pressed='true']) {
+    display: none !important;
+  }
+  /* (Side panel tabs are pills that size to their name, not square buttons.) */
+  [data-titlebar-cluster] button:not([data-claude-side-tab], [data-claude-wide]),
+  [data-claude-titlebar-tools] button {
+    width: var(--cs-bar-button-size) !important;
+    height: var(--cs-bar-button-size) !important;
+    border-radius: var(--cs-bar-button-radius) !important;
+  }
+  :is([data-titlebar-cluster], [data-claude-titlebar-tools]) button > i {
+    width: var(--cs-bar-icon-size) !important;
+    height: var(--cs-bar-icon-size) !important;
+    font-size: var(--cs-bar-icon-size) !important;
+    line-height: var(--cs-bar-icon-size) !important;
   }
   /* A resting toggle is a ghost button: hovered, only its fill comes up (the
    glyph keeps its secondary ink), not Hermes' control hover. */
@@ -748,6 +1716,11 @@ html[data-claude-chat-look='true'][data-hermes-theme] {
   [data-claude-pane-tool][aria-expanded='true'] {
     background: var(--cs-profile-hover) !important;
   }
+  /* Claude's open session details ☰ is the open-menu grey, not a pane's blue. */
+  [data-claude-pane-tool='details'][aria-pressed='true'] {
+    background: var(--cs-profile-hover) !important;
+    color: var(--cs-ink) !important;
+  }
   /* The native Layout / HUD / Swap / right-sidebar tools live in the overflow
    menu; they stay mounted because the menu clicks them. Known by their glyphs:
    Hermes translates their labels. */
@@ -759,13 +1732,13 @@ html[data-claude-chat-look='true'][data-hermes-theme] {
    as its rows. (Its two attributes outrank the account menu's 300px.) */
   [data-claude-account-menu][data-claude-overflow-menu] {
     min-width: 128px;
-    padding: 4px;
+    padding: var(--cs-menu-padding);
     border: 0;
     box-shadow: inset 0 0 0 1px var(--cs-card-edge, var(--cs-menu-edge)), var(--cs-pop-shadow);
     font-size: 14px;
   }
   [data-claude-overflow-menu] > [data-claude-account-item] {
-    min-height: 28px;
+    min-height: var(--cs-menu-item-height);
     gap: 8px;
     line-height: 20px;
     white-space: nowrap;
@@ -781,7 +1754,7 @@ html[data-claude-chat-look='true'][data-hermes-theme] [data-claude-account-bar] 
   gap: 4px;
   margin: 6px 8px 8px;
   /* Room for the backend health icon docked at the bar's end. */
-  padding-right: 30px;
+  padding-right: calc(var(--cs-bar-button-size) + 8px);
   position: relative;
 }
 html[data-claude-chat-look='true'][data-hermes-theme][data-claude-sidebar-folded] :is([data-claude-backend-dock], [data-claude-update-dock], [data-zone-tabstrip='grp-sessions'] [role='tablist'], [data-tree-group='grp-sessions'] [role='tab'][data-vertical='true']),
@@ -814,8 +1787,8 @@ html[data-claude-chat-look='true'][data-hermes-theme] {
     height: 32px;
     min-width: 0;
     align-items: center;
-    gap: 4px;
-    padding: 0 8px 0 2px;
+    gap: 6px;
+    padding: 0 12px 0 2px;
     border: 0;
     border-radius: 8px;
     background: transparent;
@@ -831,10 +1804,10 @@ html[data-claude-chat-look='true'][data-hermes-theme] {
     display: grid;
     flex-shrink: 0;
     place-items: center;
-    /* A 20px face centred in Claude's 24px leading slot; 9px initials. */
+    /* A 20px face 8px in from the row's edge, its text 36px in; 9px initials. */
     width: 20px;
     height: 20px;
-    margin: 0 2px;
+    margin: 0 2px 0 6px;
     border-radius: 50%;
     background: var(--cs-rail-active);
     overflow: hidden;
@@ -868,9 +1841,9 @@ html[data-claude-chat-look='true'][data-hermes-theme] {
     z-index: var(--z-modal-popover, 140);
     box-sizing: border-box;
     min-width: 300px;
-    padding: 6px;
+    padding: var(--cs-menu-padding);
     border: 1px solid var(--cs-menu-edge);
-    border-radius: 10px;
+    border-radius: var(--cs-menu-radius);
     background: var(--cs-menu-bg);
     color: var(--cs-ink);
     box-shadow: 0 8px 24px var(--cs-menu-shadow);
@@ -891,18 +1864,18 @@ html[data-claude-chat-look='true'][data-hermes-theme] {
   }
   [data-claude-account-separator] {
     height: 1px;
-    margin: 5px 2px;
+    margin: var(--cs-menu-separator-margin);
     background: var(--cs-menu-edge);
   }
   [data-claude-account-item] {
     display: flex;
     width: 100%;
-    min-height: 30px;
+    min-height: var(--cs-menu-item-height);
     align-items: center;
     gap: 10px;
-    padding: 4px 8px;
+    padding: var(--cs-menu-item-padding);
     border: 0;
-    border-radius: 6px;
+    border-radius: var(--cs-menu-item-radius);
     background: transparent;
     color: inherit;
     font: inherit;
@@ -975,7 +1948,7 @@ html[data-claude-chat-look='true'][data-hermes-theme] {
     }
     [class~='row-hover'] [data-slot='row-button'] [data-slot='tooltip-trigger'] {
       font-size: 14px !important;
-      line-height: 20px !important;
+      line-height: 21px !important;
       font-weight: 400 !important;
       color: var(--cs-rail-ink, var(--cs-ink)) !important;
     }
@@ -1050,23 +2023,33 @@ html[data-claude-chat-look='true'][data-hermes-theme] {
       overflow: visible !important;
     }
     [data-slot='composer-fade'] {
+      --cs-composer-trailing: 8px;
       padding: 0 !important;
       overflow: visible !important;
     }
+    /* Room for Send / Stop only while Hermes shows one; an empty prompt has none. */
+    [data-slot='composer-fade'][data-claude-has~="trailing-button"] {
+      --cs-composer-trailing: 40px;
+    }
+    [data-slot='composer-fade'][data-claude-has~="queue"] {
+      --cs-composer-trailing: 72px;
+    }
     [data-slot='composer-fade'] > div:last-child {
       position: relative !important;
-      row-gap: 4px !important;
+      row-gap: 0 !important;
     }
-    /* Measured from Claude Code (2026-10 update) at 125 %: an empty box is 54
-     device px (43.2 CSS px); + sits inside on the left and dictation inside on
-     the right, text starts 43.2px in, on a 20px line with 12.2px below it.
-     Claude's comfortable --cds-radius-composer is 14px (.875rem),
-     and the box rests on a faint 20px shadow (black 3.5 %). */
+    [data-slot='composer-fade'] > div:last-child > div[class*='[grid-area:controls]'] {
+      grid-area: 1 / 3 / 2 / 4 !important;
+      align-self: end !important;
+      min-width: max-content !important;
+      margin: 0 var(--cs-composer-trailing) 10px 0;
+      z-index: 2;
+    }
     [data-slot='composer-fade'] > div:last-child > div[data-claude-has~="slot-composer-rich-input"] {
       position: relative;
       box-sizing: border-box;
-      min-height: 44px;
-      padding: 9.8px 76px 12.2px 40.8px !important;
+      min-height: 80px;
+      padding: 10.5px 12px 46.5px 12px !important;
       border: 1px solid var(--cs-composer-edge) !important;
       border-radius: 14px !important;
       background: var(--cs-composer-bg) !important;
@@ -1099,29 +2082,25 @@ html[data-claude-chat-look='true'][data-hermes-theme] {
     [data-slot='composer-fade'][data-claude-attached] > [data-slot='composer-attachments'] {
       position: absolute !important;
       top: 12px;
-      left: 41.6px;
-      right: 76px;
+      left: 12px;
+      right: 12px;
       z-index: 3;
       margin: 0 !important;
       padding: 0 !important;
     }
-    [data-slot='composer-fade'][data-claude-has~="queue"] > div:last-child > div[data-claude-has~="slot-composer-rich-input"] {
-      padding-right: 104px !important;
-    }
     [data-slot='composer-fade'][data-claude-attached] > div:last-child > div[data-claude-has~="slot-composer-rich-input"] {
-      padding-top: calc(29.8px + var(--cs-attachment-height, 120px)) !important;
+      padding-top: calc(29.3px + var(--cs-attachment-height, 120px)) !important;
     }
     [data-slot='composer-fade'] > div:last-child button[type='submit']::before {
       mask-image: ${RETURN_MASK} !important;
     }
-    /* Claude's composer text: its comfortable body, 14px on a 20px line
-     (--cds-font-size-body / --cds-leading-body via [&_.ProseMirror]:text-body),
-     with no top inset of its own, so an empty composer keeps its height. */
+    /* Claude's composer text: 15px on a 21px line, with no top inset of its
+     own, so an empty composer keeps its height. */
     [data-slot='composer-rich-input'] {
-      min-height: 20px !important;
+      min-height: calc(21px * var(--chat-text-scale, 1)) !important;
       padding-top: 0 !important;
-      font-size: 14px !important;
-      line-height: 20px !important;
+      font-size: calc(15px * var(--chat-text-scale, 1)) !important;
+      line-height: calc(21px * var(--chat-text-scale, 1)) !important;
     }
     /* Claude's prompts in place of Hermes' rotating ones: the new-session
      landing (data-claude-ascii-host, set while the thread is empty) asks for a
@@ -1129,23 +2108,23 @@ html[data-claude-chat-look='true'][data-hermes-theme] {
      either pool in either case, so the thread decides, not the prompt. Only
      Hermes' resting English prompts are matched, so "Starting Hermes..." and
      "Reconnecting to Hermes…" still show as they are. */
-    [data-slot='composer-rich-input']:is([data-placeholder="What are we building?"], [data-placeholder="Give Hermes a task"], [data-placeholder="What's on your mind?"], [data-placeholder="Describe what you need"], [data-placeholder="What should we tackle?"], [data-placeholder="Ask anything"], [data-placeholder="Start with a goal"], [data-placeholder="Send a follow-up"], [data-placeholder="Send follow-up"], [data-placeholder="Add more context"], [data-placeholder="Refine the request"], [data-placeholder="What's next?"], [data-placeholder="Keep it going"], [data-placeholder="Push it further"], [data-placeholder="Adjust or continue"]):is(:empty, [data-empty])::before {
-      content: 'Type / for commands' !important;
+    [data-slot='composer-rich-input']:is(${HERMES_RESTING_PLACEHOLDERS}):is(:empty, [data-empty])::before {
+      content: var(--cs-text-composer-commands, 'Type / for commands') !important;
     }
   }
-  [data-claude-ascii-host] [data-slot='composer-root'] [data-slot='composer-rich-input']:is([data-placeholder="What are we building?"], [data-placeholder="Give Hermes a task"], [data-placeholder="What's on your mind?"], [data-placeholder="Describe what you need"], [data-placeholder="What should we tackle?"], [data-placeholder="Ask anything"], [data-placeholder="Start with a goal"], [data-placeholder="Send a follow-up"], [data-placeholder="Send follow-up"], [data-placeholder="Add more context"], [data-placeholder="Refine the request"], [data-placeholder="What's next?"], [data-placeholder="Keep it going"], [data-placeholder="Push it further"], [data-placeholder="Adjust or continue"]):is(:empty, [data-empty])::before {
-    content: 'Describe a task or ask a question' !important;
+  [data-claude-ascii-host] [data-slot='composer-root'] [data-slot='composer-rich-input']:is(${HERMES_RESTING_PLACEHOLDERS}):is(:empty, [data-empty])::before {
+    content: var(--cs-text-composer-task, 'Describe a task or ask a question') !important;
   }
   [data-slot='composer-root'] {
     [data-slot='composer-fade'] > div:last-child button[type='submit'] {
       position: absolute !important;
-      top: calc(var(--cs-composer-height, 44px) - 33.6px) !important;
-      right: 40px !important;
+      top: calc(var(--cs-composer-height, 80px) - 36px) !important;
+      right: 8px !important;
       bottom: auto !important;
       z-index: 2;
-      /* Claude's ↵ is a plain glyph, no filled pill: a ghost button's 6px square. */
+      /* Claude's ↵ is a plain glyph, no filled pill: a ghost button's 8px square. */
       border: 0 !important;
-      border-radius: 6px !important;
+      border-radius: 8px !important;
       background: transparent !important;
       box-shadow: none !important;
       color: color-mix(in srgb, var(--cs-ink) 84%, var(--cs-composer-bg)) !important;
@@ -1159,21 +2138,22 @@ html[data-claude-chat-look='true'][data-hermes-theme] {
      Claude's Stop is a ghost icon button (a filled square, no disc): Hermes'
      own square stays, its circle goes. */
     [data-slot='composer-fade'] > div:last-child button[type='submit']:has(> span) {
-      top: calc(var(--cs-composer-height, 44px) - 34px) !important;
-      width: 24px !important;
-      min-width: 24px !important;
-      height: 24px !important;
+      top: calc(var(--cs-composer-height, 80px) - 36px) !important;
+      width: 28px !important;
+      min-width: 28px !important;
+      height: 28px !important;
       transition: background-color 120ms;
     }
     /* Claude's queued send fades in beside Stop (120ms ease-out). */
     [data-slot='composer-fade'] > div:last-child button:has(> .tabler-icon-layers-intersect-2) {
       position: absolute !important;
-      top: calc(var(--cs-composer-height, 44px) - 33.6px) !important;
-      right: 72px !important;
+      top: calc(var(--cs-composer-height, 80px) - 36px) !important;
+      right: 40px !important;
       bottom: auto !important;
       z-index: 2;
-      height: 24px !important;
-      border-radius: 6px !important;
+      width: 28px !important;
+      height: 28px !important;
+      border-radius: 8px !important;
       color: color-mix(in srgb, var(--cs-ink) 84%, var(--cs-composer-bg)) !important;
       transition: opacity 120ms ease-out, background-color 120ms;
     }
@@ -1191,13 +2171,15 @@ html[data-claude-chat-look='true'][data-hermes-theme] {
   [data-slot='composer-root'] {
     [data-slot='composer-fade'] > div:last-child span[data-claude-has~="child-start-voice"] {
       position: absolute !important;
-      top: calc(var(--cs-composer-height, 44px) - 33.6px) !important;
-      right: 40px !important;
+      top: calc(var(--cs-composer-height, 80px) - 36px) !important;
+      left: 72px !important;
+      right: auto !important;
       z-index: 2;
     }
     [data-slot='composer-fade'] > div:last-child span[data-claude-has~="child-start-voice"] > * > button,
     [data-slot='composer-fade'] > div:last-child span[data-claude-has~="child-start-voice"] > button {
-      height: 24px !important;
+      width: 28px !important;
+      height: 28px !important;
       border: 0 !important;
       background: transparent !important;
       box-shadow: none !important;
@@ -1211,7 +2193,7 @@ html[data-claude-chat-look='true'][data-hermes-theme] {
     }
     /* Waveform and engine chevron are one control: the pair lights as a whole. */
     [data-slot='composer-fade'] > div:last-child span[data-claude-has~="child-start-voice"] {
-      border-radius: 6px;
+      border-radius: 8px;
       transition: background-color 120ms;
     }
     [data-slot='composer-fade'] > div:last-child span[data-claude-has~="child-start-voice"]:is(:hover, :focus-within) {
@@ -1221,9 +2203,9 @@ html[data-claude-chat-look='true'][data-hermes-theme] {
       background: transparent !important;
     }
     /* Claude's frame on the box's voice buttons: a ghost button's rounded
-     square on hover (--cds-radius 6px, the text at 7.5 %). */
+     square on hover (8px, the text at 7.5 %). */
     [data-slot='composer-fade'] > div:last-child button:is([aria-label='Voice dictation'], [aria-label='Stop dictation'], [aria-label='Start voice conversation'], [aria-label='Voice chat engine']) {
-      border-radius: 6px !important;
+      border-radius: 8px !important;
       transition: background-color 120ms;
     }
     [data-slot='composer-fade'] > div:last-child button:is([aria-label='Voice dictation']):is(:hover, :focus-visible, [aria-expanded='true']):not(:disabled) {
@@ -1236,9 +2218,8 @@ html[data-claude-chat-look='true'][data-hermes-theme] {
       pointer-events: auto !important;
     }
     /* The engine chevron leaves the row, kept at the waveform's edge as the
-     anchor of Hermes' menu (installClaudeVoiceEngineHover opens it on hover);
-     the waveform wears the mic's corner chevron instead. */
-    span[data-claude-has~="child-start-voice"] button[aria-label='Voice chat engine'] {
+     anchor of Hermes' menu (installClaudeVoiceEngineHover opens it on hover). */
+    [data-slot='composer-fade'] > div:last-child span[data-claude-has~="child-start-voice"] button[aria-label='Voice chat engine'] {
       width: 0 !important;
       min-width: 0 !important;
       padding: 0 !important;
@@ -1249,21 +2230,14 @@ html[data-claude-chat-look='true'][data-hermes-theme] {
     [data-slot='composer-fade'] > div:last-child span[data-claude-has~="child-start-voice"] > * > button[aria-label='Start voice conversation'],
     [data-slot='composer-fade'] > div:last-child span[data-claude-has~="child-start-voice"] > button[aria-label='Start voice conversation'] {
       width: 28px !important;
-      border-radius: 6px !important;
+      border-radius: 8px !important;
     }
-    [data-slot='composer-fade'] > div:last-child span[data-claude-has~="child-start-voice"]::after {
-      content: '\\eab7';
-      position: absolute;
-      top: -1px;
-      right: 0;
-      font: normal 8px/1 codicon;
-      color: var(--ui-text-quaternary, var(--cs-ink-3));
-      pointer-events: none;
-      transition: opacity 100ms;
+    [data-slot='composer-fade'] > div:last-child span[data-claude-has~="child-start-voice"] svg:not([class*='size-']) {
+      width: 20px;
+      height: 20px;
     }
-    /* As on the mic, the corner chevron gives way on hover and while the menu is open. */
-    [data-slot='composer-fade'] > div:last-child span[data-claude-has~="child-start-voice"]:is(:hover, [data-claude-has~="child-engine-menu-open"])::after {
-      opacity: 0;
+    [data-slot='composer-fade'] > div:last-child [data-slot='fan-menu-anchor'] > i.codicon-chevron-up {
+      display: none !important;
     }
   }
 }
@@ -1364,28 +2338,29 @@ html[data-claude-chat-look='true'][data-hermes-theme] {
     text-transform: none !important;
     color: var(--cs-ink) !important;
   }
-  [data-zone-tabstrip][data-claude-plugin-zone] [role='tab'][data-slot='pane-tab'] > span:has(> button[aria-label='Close']),
+  [data-zone-tabstrip][data-claude-plugin-zone] [role='tab'][data-slot='pane-tab'] > span[data-claude-has~="tab-close"],
   [data-zone-tabstrip][data-claude-plugin-zone] button[aria-label='Minimize'] {
     display: none !important;
   }
   /* (Repeated attributes outrank the header and tab rules for every zone.) */
   [data-panel-header][data-claude-plugin-head][data-claude-plugin-head][data-claude-plugin-head][data-claude-plugin-head] {
-    height: 32px !important;
-    min-height: 32px !important;
+    height: var(--cs-bar-height) !important;
+    min-height: var(--cs-bar-height) !important;
     background: transparent !important;
     box-shadow: none !important;
   }
   [data-zone-tabstrip][data-claude-plugin-zone] {
-    height: 32px !important;
-    min-height: 32px !important;
-    padding: 0 8px 0 14px !important;
+    height: var(--cs-bar-height) !important;
+    min-height: var(--cs-bar-height) !important;
+    box-sizing: border-box !important;
+    padding: var(--cs-bar-padding-top) 8px var(--cs-bar-padding-bottom) 14px !important;
     background: transparent !important;
   }
   [data-claude-terminal-header='plugin-actions'] {
     display: flex;
     flex-shrink: 0;
     align-items: center;
-    gap: 2px;
+    gap: var(--cs-bar-gap);
     margin-left: auto;
   }
   /* The main zone's header band lies over the top of a page (Quota, say,
@@ -1426,7 +2401,11 @@ html[data-claude-chat-look='true'][data-hermes-theme] {
     white-space: nowrap;
     pointer-events: none;
     transform-origin: top center;
-    animation: claude-tip-in 120ms cubic-bezier(.32, .72, 0, 1);
+  }
+  @media (prefers-reduced-motion: no-preference) {
+    [data-claude-header-tip]:not([hidden]) {
+      animation: claude-tip-in 120ms cubic-bezier(.32, .72, 0, 1);
+    }
   }
   /* A long session title wraps inside the 240px rather than running off. */
   [data-claude-header-tip][data-claude-tip-wrap]:not([hidden]) {
@@ -1526,7 +2505,7 @@ html[data-claude-chat-look='true'][data-hermes-theme] {
 html[data-claude-chat-look='true'][data-hermes-theme] {
   [role='region'].bottom-4:has(> [data-slot='card-stack']) {
     right: 16px;
-    bottom: 96px;
+    bottom: max(96px, var(--cs-composer-clearance, 96px));
     width: min(360px, calc(100% - 32px));
   }
   /* Claude's toast is a 10px card with a hairline ring and no glass: 8px 12px
@@ -1558,37 +2537,62 @@ html[data-claude-chat-look='true'][data-hermes-theme] {
     }
   }
   /* Every Hermes menu the skin does not draw itself (Attach, model, effort and
-   the plugin's own menus have their own rules) takes Claude's menu: a 10px
-   card with a 4px gutter, a hairline ring instead of a border, no glass, and
-   it opens and closes without motion. Rows are 24px of 13/19 text with 6px
-   gaps; separators stop 8px short of the edges. */
+   the plugin's own menus have their own rules) takes Claude's menu: a 14px
+   card with a 6px gutter, a hairline ring instead of a border, no glass, and
+   it opens and closes without motion. Rows are 28px of 14/20 text with 8px
+   gaps and 10px sides; separators stop 10px short of the edges. All menus
+   share the --cs-menu-* metrics. Hermes paints its selects and popovers with
+   the same surface, so they take the card too: a select its rows as well, a
+   popover (a form, a colour picker) only the card, at its own width and
+   padding. Its arrow fills with --popover-surface. The accent popover is the
+   app speaking and keeps its fill. */
   :is([data-slot='dropdown-menu-content'], [data-slot='context-menu-content'], [data-slot='dropdown-menu-sub-content'], [data-slot='context-menu-sub-content']):not([data-claude-model-menu], [data-claude-effort-menu], [data-claude-context-menu], [data-claude-title-menu], [data-claude-files-menu], [data-claude-account-menu]) {
     max-width: 320px;
-    padding: 4px !important;
+    padding: var(--cs-menu-padding) !important;
+  }
+  [data-slot='select-content'] > [data-radix-select-viewport] {
+    padding: var(--cs-menu-padding) !important;
+  }
+  [data-slot='popover-content']:not([class*='dt-primary-solid']) {
+    --popover-surface: var(--cs-menu-bg) !important;
+  }
+  :is([data-slot='dropdown-menu-content'], [data-slot='context-menu-content'], [data-slot='dropdown-menu-sub-content'], [data-slot='context-menu-sub-content'], [data-slot='select-content'], [data-slot='popover-content']:not([class*='dt-primary-solid'])):not([data-claude-model-menu], [data-claude-effort-menu], [data-claude-context-menu], [data-claude-title-menu], [data-claude-files-menu], [data-claude-account-menu]) {
     border: 0 !important;
-    border-radius: 10px !important;
+    border-radius: var(--cs-menu-radius) !important;
     background: var(--cs-menu-bg) !important;
     box-shadow: var(--cs-overlay-edge, inset 0 0 0 1px var(--cs-menu-edge)), var(--cs-pop-shadow, 0 8px 24px rgb(0 0 0 / 32%), 0 2px 6px rgb(0 0 0 / 20%)) !important;
     backdrop-filter: none !important;
     animation: none !important;
   }
-  :is([data-slot='dropdown-menu-content'], [data-slot='context-menu-content'], [data-slot='dropdown-menu-sub-content'], [data-slot='context-menu-sub-content']):not([data-claude-model-menu], [data-claude-effort-menu], [data-claude-context-menu], [data-claude-title-menu], [data-claude-files-menu], [data-claude-account-menu]) {
-    :is([data-slot$='menu-item'], [data-slot$='menu-checkbox-item'], [data-slot$='menu-radio-item'], [data-slot$='menu-sub-trigger']) {
-      min-height: 32px;
+  :is([data-slot='dropdown-menu-content'], [data-slot='context-menu-content'], [data-slot='dropdown-menu-sub-content'], [data-slot='context-menu-sub-content'], [data-slot='select-content']):not([data-claude-model-menu], [data-claude-effort-menu], [data-claude-context-menu], [data-claude-title-menu], [data-claude-files-menu], [data-claude-account-menu]) {
+    :is([data-slot$='menu-item'], [data-slot$='menu-checkbox-item'], [data-slot$='menu-radio-item'], [data-slot$='menu-sub-trigger'], [data-slot='select-item']) {
+      min-height: var(--cs-menu-item-height);
       gap: 8px !important;
-      padding: 6px 8px !important;
-      border-radius: 6px !important;
+      padding: var(--cs-menu-item-padding) !important;
+      border-radius: var(--cs-menu-item-radius) !important;
       font-size: 14px !important;
       line-height: 20px !important;
     }
-    [data-slot$='menu-label'] {
-      padding: 4px 8px !important;
+    /* (Room for the select's check, which Hermes pins at the row's right.) */
+    [data-slot='select-item'] {
+      padding-right: 28px !important;
+    }
+    :is([data-slot$='menu-label'], [data-slot='select-label']) {
+      padding: var(--cs-menu-label-padding) !important;
       font-size: 12px !important;
       line-height: 15px !important;
     }
-    [data-slot$='menu-separator'] {
-      margin: 4px 8px !important;
+    :is([data-slot$='menu-separator'], [data-slot='select-separator']) {
+      margin: var(--cs-menu-separator-margin) !important;
       background: var(--cs-menu-separator, var(--ui-stroke-secondary)) !important;
+    }
+    /* Claude's neutral ghost highlight, not Hermes' accent-tinted fill. */
+    :is([data-slot$='menu-item'], [data-slot$='menu-checkbox-item'], [data-slot$='menu-radio-item'], [data-slot$='menu-sub-trigger'], [data-slot='select-item']):is([data-highlighted], [data-state='open']):not([data-variant='destructive']) {
+      background: var(--cs-menu-highlight) !important;
+    }
+    /* Radix' item indicators carry no slot; the check is their only glyph. */
+    :is([data-slot$='menu-checkbox-item'], [data-slot$='menu-radio-item'], [data-slot='select-item']) .codicon-check {
+      color: var(--cs-menu-check) !important;
     }
   }
   /* Claude dims a disabled row to 40%; a highlighted danger row fills red with
@@ -1699,16 +2703,7 @@ html[data-claude-chat-look='true'][data-hermes-theme] {
   from { --cs-fade-bottom: 28px; }
   to { --cs-fade-bottom: 0px; }
 }
-/* Claude's overlay scrollbars are thin and always shown, a 35% thumb on no
- track; Hermes' are 8px and appear only on hover. The standard properties
- replace ::-webkit-scrollbar, so they stay inside menus, dialogs, popovers
- and the palette, away from the panes the skin paints its own way. */
 html[data-claude-chat-look='true'][data-hermes-theme] {
-  :is([data-slot$='menu-content'], [data-slot$='menu-sub-content'], [data-slot='dialog-content'], [data-slot='popover-content'], [data-slot='select-content'], [data-claude-has~="child-cmdk-root"]),
-  :is([data-slot$='menu-content'], [data-slot$='menu-sub-content'], [data-slot='dialog-content'], [data-slot='popover-content'], [data-slot='select-content'], [data-claude-has~="child-cmdk-root"]) * {
-    scrollbar-width: thin;
-    scrollbar-color: var(--cs-scrollbar-thumb, color-mix(in srgb, var(--cs-ink) 35%, transparent)) transparent;
-  }
   /* Claude's keyboard focus: a 1px accent ring outside a 1px page-coloured
    gap, with a soft glow. Hermes clears every focus outline. Menu rows and
    list options show only their highlight, and text fields keep their own
@@ -1727,19 +2722,19 @@ html[data-claude-chat-look='true'][data-hermes-theme] {
   /* Claude keeps + and dictation inside the box (left and right). Both are
    lifted out of Hermes' action row; their popups move with them. */
   [data-slot='composer-root'] {
-    [data-slot='composer-fade'] > div:last-child [data-slot='fan-menu-anchor']:has(button:is([aria-label='Voice dictation'], [aria-label='Stop dictation'], [aria-label='Transcribing dictation'], [aria-label='Dictée vocale'])) {
+    [data-slot='composer-fade'] > div:last-child [data-slot='fan-menu-anchor'][data-claude-has~="dictation-anchor"] {
       position: absolute !important;
-      top: calc(var(--cs-composer-height, 44px) - 33.6px);
-      right: 8px;
+      top: calc(var(--cs-composer-height, 80px) - 36px);
+      right: auto;
       bottom: auto;
-      left: auto;
+      left: 40px;
       z-index: 2;
     }
-    [data-slot='composer-fade'] > div:last-child > div:has(> button[aria-label='Add context']) {
+    [data-slot='composer-fade'] > div:last-child > div[data-claude-has~="child-add-context"] {
       position: absolute !important;
       /* Out of its grid area: an absolute grid child is placed in its area. */
       grid-area: auto !important;
-      top: calc(var(--cs-composer-height, 44px) - 33.6px);
+      top: calc(var(--cs-composer-height, 80px) - 36px);
       left: 8px;
       z-index: 2;
       translate: none !important;
@@ -1755,7 +2750,7 @@ html[data-claude-chat-look='true'][data-hermes-theme] {
       left: var(--cs-dock-left) !important;
       height: 24px !important;
       padding: 0 6px !important;
-      border-radius: 6px !important;
+      border-radius: 8px !important;
       transform: translateY(-50%);
       background: transparent;
       color: var(--cs-rail-ink, var(--cs-ink-2)) !important;
@@ -1776,30 +2771,35 @@ html[data-claude-chat-look='true'][data-hermes-theme] {
       font-size: 13px !important;
     }
   }
-  /* Claude's action row is compact: 24 px controls, 13 px labels, a small +
-   (its row layout: h-control 24px, body text 13/20). */
+  /* Claude's action row is compact: 24 px pills, 13 px labels (its row layout:
+   h-control 24px, body text 13/20); the icon buttons in it are 28px. */
   [data-slot='composer-root'] {
-    [data-slot='composer-fade'] > div:last-child > div:not([data-claude-has~="slot-composer-rich-input"]) button {
+    [data-slot='composer-fade'] > div:last-child > div:not([data-claude-has~="slot-composer-rich-input"]) button:not([aria-label='Voice dictation'], [aria-label='Stop dictation'], [aria-label='Transcribing dictation'], [aria-label='Start voice conversation'], [aria-label='Voice chat engine'], :has(> .codicon-add)) {
       height: 24px !important;
       min-height: 24px !important;
     }
-    [data-slot='composer-fade'] > div:last-child > div:not([data-claude-has~="slot-composer-rich-input"]) button:is([aria-label^='Model ·'], [aria-label^='Effort']) span {
+    [data-slot='composer-fade'] > div:last-child > div:not([data-claude-has~="slot-composer-rich-input"]) button:is([data-tour='model-pill'], [data-testid='reasoning-pill']) span {
       font-size: 13px !important;
       line-height: 20px !important;
     }
     /* The model name in Claude's text-secondary, its qualifiers text-muted. */
-    [data-slot='composer-fade'] > div:last-child > div:not([data-claude-has~="slot-composer-rich-input"]) button[aria-label^='Model ·'] {
+    [data-slot='composer-fade'] > div:last-child > div:not([data-claude-has~="slot-composer-rich-input"]) button[data-tour='model-pill'] {
       color: var(--cs-rail-ink, var(--cs-ink-2)) !important;
     }
-    [data-slot='composer-fade'] > div:last-child > div:not([data-claude-has~="slot-composer-rich-input"]) button[aria-label^='Effort'] {
+    [data-slot='composer-fade'] > div:last-child > div:not([data-claude-has~="slot-composer-rich-input"]) button[data-testid='reasoning-pill'] {
       color: var(--cs-ink-3) !important;
     }
     [data-slot='composer-surface'] button:has(> .codicon-add)::before {
       width: 12px !important;
     }
     /* Claude's + is quieter than the text: 84 % of it over the box fill. */
+    [data-slot='composer-fade'] > div:last-child > div[data-claude-has~="child-add-context"] > button {
+      width: 28px !important;
+      height: 28px !important;
+      min-height: 28px !important;
+    }
     [data-slot='composer-surface'] button:has(> .codicon-add) {
-      border-radius: 6px !important;
+      border-radius: 8px !important;
       color: color-mix(in srgb, var(--cs-ink) 84%, var(--cs-composer-bg)) !important;
     }
     [data-slot='composer-surface'] button:has(> .codicon-add)::after {
@@ -1815,7 +2815,7 @@ html[data-claude-chat-look='true'][data-hermes-theme] {
  Cards on the window's top edge start below a titlebar band that holds the
  pane toggles and window controls (pinned there; Hermes would otherwise
  follow the top zone's header down). The band stays a window drag area.
- The band is the 36px title row. */
+ The band is one bar high (--cs-bar-height). */
 html[data-claude-chat-look='true'][data-hermes-theme='claude-chat'] {
   --cs-card-bg: #FFFFFF;
   --cs-card-edge: #E5E3DA;
@@ -1825,7 +2825,7 @@ html[data-claude-chat-look='true'][data-hermes-theme='claude-chat'] {
   --cs-filter-edge: #E5E3DA;
   --cs-card-gap: 0px;
   --cs-card-radius: 0px;
-  --cs-card-top: 35px;
+  --cs-card-top: calc(var(--cs-bar-height) - 1px);
 }
 html[data-claude-chat-look='true'][data-hermes-theme='claude-chat'][data-hermes-mode='dark'] {
   --cs-card-bg: #1A1B26;
@@ -1835,20 +2835,12 @@ html[data-claude-chat-look='true'][data-hermes-theme='claude-chat'][data-hermes-
   --cs-file-divider: #31323C;
   --cs-filter-bg: #262731;
   --cs-filter-edge: #3C3D46;
-  /* Claude Code's terminal card and xterm surface (Tokyo Night). Hermes
-  resolves the xterm background from this variable at the document. */
-  --cs-terminal-bg: #16161E;
-  --ui-terminal-surface-background: #16161E;
+  /* The xterm surface is the panel's blue too (Hermes reads it at the document). */
+  --ui-terminal-surface-background: var(--cs-card-bg);
 }
 html[data-claude-chat-look='true'][data-hermes-theme] {
   [data-tree-split] {
-    > div > [data-tree-group='grp-terminal']:not([data-pane-host]) {
-      --cs-card-bg: var(--cs-terminal-bg, var(--ui-terminal-surface-background));
-    }
-    > div > [data-tree-group='grp-terminal']:not([data-pane-host]) > [data-panel-header] {
-      background: var(--cs-terminal-bg, var(--ui-terminal-surface-background)) !important;
-    }
-    > div > [data-tree-group]:not([data-tree-group='grp-sessions']):not([data-tree-group='grp-main']):not(:has([data-tree-tab='workspace'])) {
+    > div > [data-tree-group]:not([data-tree-group='grp-sessions']):not([data-tree-group='grp-main']):not([data-claude-has~="tree-tab-workspace"]) {
       margin: var(--cs-card-gap) !important;
       border: 1px solid var(--cs-card-edge) !important;
       border-width: 1px 0 0 1px !important;
@@ -1860,7 +2852,7 @@ html[data-claude-chat-look='true'][data-hermes-theme] {
       --ui-terminal-surface-background: var(--cs-card-bg);
       -webkit-app-region: no-drag;
     }
-    > div > [data-tree-group]:not([data-tree-group='grp-sessions']):not([data-tree-group='grp-main']):not(:has([data-tree-tab='workspace']))[data-window-top] {
+    > div > [data-tree-group]:not([data-tree-group='grp-sessions']):not([data-tree-group='grp-main']):not([data-claude-has~="tree-tab-workspace"])[data-window-top] {
       margin-top: var(--cs-card-top) !important;
       --panel-titlebar-left: 0px !important;
       --panel-titlebar-right: 0px !important;
@@ -1880,23 +2872,24 @@ html[data-claude-chat-look='true'][data-hermes-theme] {
     > div > [data-tree-group]:not([data-tree-group='grp-sessions']):not([data-tree-group='grp-main']):not([data-claude-has~="tree-tab-workspace"])[data-window-top] > [data-panel-header]:not(:has([data-zone-tabstrip], [data-panel-page-header])) {
       display: none !important;
     }
-    /* The band and gaps around the cards are the conversation's surface, not the
-     darker app chrome behind the tree. Looked for one nested split
+    /* The band and gaps around the cards are the panel's surface (Claude's one blue
+     panel, its strip of the bar included), not the darker app chrome behind the tree. Looked for one nested split
      down at most (as the marks are): a descendant search re-walked the whole
      transcript on every streamed token. */
     > div:not(:has(> [data-tree-group='grp-sessions'], > [data-tree-group='grp-main'], > [data-tree-split] > div > :is([data-tree-group='grp-sessions'], [data-tree-group='grp-main']))) {
-      background: var(--cs-canvas) !important;
+      background: var(--cs-card-bg) !important;
     }
     /* The band above a top card moves the window. Only the band, and only up
-     to where the right titlebar controls begin (--cs-right-controls-start,
-     measured by installTitlebarAlignment): Chromium sums drag and no-drag
+     to where the right titlebar controls begin (--cs-titlebar-tools-start
+     when plugins add tools, else --cs-right-controls-start; both measured
+     by installTitlebarAlignment): Chromium sums drag and no-drag
      areas in document order, and the controls come before the panes, so a
      drag area laid over them wins and they stop taking clicks. */
     > div:has(> [data-tree-group][data-window-top]:not([data-tree-group='grp-sessions']):not([data-tree-group='grp-main']):not([data-claude-has~="tree-tab-workspace"]))::before {
       content: '';
       position: fixed;
       top: 0;
-      right: max(0px, calc(100vw - var(--cs-right-controls-start, 100vw)));
+      right: max(0px, calc(100vw - var(--cs-titlebar-tools-start, var(--cs-right-controls-start, 100vw))));
       height: var(--cs-card-top);
       pointer-events: none;
       -webkit-app-region: drag;
@@ -1927,8 +2920,8 @@ html[data-claude-chat-look='true'][data-hermes-theme] [data-tree-split] > div[st
 }
 /* A right column left with nothing open (terminal minimized, rail empty) is
  gone too, so the panes beside it take its width. */
-html[data-claude-chat-look='true'][data-hermes-theme][data-claude-files-hidden='true'] [data-tree-split] > div:has(> [data-tree-split] > div[style*='flex: 0 0 auto'] > [data-tree-group='grp-terminal']):not(:has(> [data-tree-split] > div:not([style*='display: none']) > [data-tree-split] > div:not([style*='display: none']) > [data-tree-group]:not([data-tree-group='grp-files']))),
-html[data-claude-chat-look='true'][data-hermes-theme] [data-tree-split] > div:has(> [data-tree-split] > div[style*='flex: 0 0 auto'] > [data-tree-group='grp-terminal']):has(> [data-tree-split] > div[style*='display: none'] > [data-tree-split]) {
+html[data-claude-chat-look='true'][data-hermes-theme][data-claude-files-hidden='true'] [data-tree-split] > div[data-claude-has~="terminal-minimized-column"]:not([data-claude-has~="nested-visible-pane"]),
+html[data-claude-chat-look='true'][data-hermes-theme] [data-tree-split] > div[data-claude-has~="terminal-minimized-column"][data-claude-has~="nested-hidden-split"] {
   display: none !important;
 }
 /* Hermes sizes Changes and Files as narrow side panes (max 20rem) and packs
@@ -2040,6 +3033,9 @@ html[data-claude-chat-look='true'][data-hermes-theme] [data-claude-grip]:hover::
 html[data-claude-chat-look='true'][data-hermes-theme][data-claude-side-resizing] [data-claude-sash]::before {
   opacity: 1;
 }
+html[data-claude-chat-look='true'][data-hermes-theme] [data-claude-sash='sidebar'] {
+  width: 12px !important;
+}
 /* The terminal's top sash sits in the titlebar band once the rail above it
  is hidden; nothing is left there to resize against. */
 html[data-claude-chat-look='true'][data-hermes-theme][data-claude-files-hidden='true'] [data-tree-split] > div[data-claude-has~="child-tree-split-div-tree-group-grp-files"]:not([data-claude-has~="child-tree-split-div-not-style-display-none-tree-gro"]) + div[data-claude-has~="child-tree-group-grp-terminal"] > [role='separator'] {
@@ -2062,13 +3058,14 @@ html[data-claude-chat-look='true'][data-hermes-theme] {
   /* Terminal card header as in Claude Code: a plain "Terminal" title with +
    beside it, menu / expand / close on the right (installClaudeTerminalHeader).
    Hermes' tab close would drop the pane from the layout, and its Hide chevron
-   is behind the close button, so both leave the strip. 32px tall like the
+   is behind the close button, so both leave the strip. One bar high like the
    Files, Changes and Browser headers, so the titles share one line. */
-  [data-zone-tabstrip]:has([data-tree-tab='terminal'][role='tab']) {
+  [data-zone-tabstrip][data-claude-has~="tree-tab-terminal-role-tab"][data-claude-has~="tree-tab-terminal-role-tab"] {
     align-items: center !important;
-    height: 32px !important;
-    min-height: 32px !important;
-    padding: 0 8px 0 14px !important;
+    height: var(--cs-bar-height) !important;
+    min-height: var(--cs-bar-height) !important;
+    box-sizing: border-box !important;
+    padding: var(--cs-bar-padding-top) 8px var(--cs-bar-padding-bottom) 14px !important;
     background: transparent !important;
   }
   [data-zone-tabstrip][data-claude-has~="tree-tab-terminal-role-tab"] > [role='tablist'] {
@@ -2102,12 +3099,12 @@ html[data-claude-chat-look='true'][data-hermes-theme] {
       color: var(--cs-ink) !important;
     }
   }
-  [data-tree-group] [data-zone-tabstrip] [data-tree-tab='terminal'][role='tab'][data-slot='pane-tab'] > span:has(> button[aria-label='Close']),
+  [data-tree-group] [data-zone-tabstrip] [data-tree-tab='terminal'][role='tab'][data-slot='pane-tab'] > span[data-claude-has~="tab-close"],
   [data-zone-tabstrip][data-claude-has~="tree-tab-terminal-role-tab"] > button[aria-label='Hide'] {
     display: none !important;
   }
-  /* Pane header buttons are Claude's ghost icon buttons: 24px, 4px apart, the
-   ghost hover fill fading in over 60ms. */
+  /* Pane header buttons are Claude's ghost icon buttons: bar-button sized, 4px
+   apart, the ghost hover fill fading in over 60ms. */
   [data-claude-terminal-header='actions'] {
     display: flex;
     align-items: center;
@@ -2117,11 +3114,11 @@ html[data-claude-chat-look='true'][data-hermes-theme] {
   [data-claude-terminal-action] {
     display: grid;
     place-items: center;
-    width: 24px;
-    height: 24px;
+    width: var(--cs-bar-button-size);
+    height: var(--cs-bar-button-size);
     padding: 0;
     border: 0;
-    border-radius: 6px;
+    border-radius: var(--cs-bar-button-radius);
     background: transparent;
     color: var(--cs-ink-2, currentColor);
     cursor: pointer;
@@ -2137,11 +3134,11 @@ html[data-claude-chat-look='true'][data-hermes-theme] {
     color: var(--cs-ink, currentColor);
   }
   [data-claude-terminal-action] > svg {
-    width: 16px;
-    height: 16px;
+    width: var(--cs-bar-icon-size);
+    height: var(--cs-bar-icon-size);
   }
   /* Terminals are header tabs here, so Hermes' terminal list rail goes. */
-  [class*='group/rail']:has(> ul[aria-label='Terminals']) {
+  [class*='group/rail'][data-claude-has~="child-terminals-list"] {
     display: none !important;
   }
   [data-zone-tabstrip][data-claude-terminal-tabs='true'] > [role='tablist']:not([data-claude-terminal-header]) {
@@ -2159,6 +3156,10 @@ html[data-claude-chat-look='true'][data-hermes-theme] {
   [data-claude-terminal-header='add'],
   [data-claude-terminal-header='actions'] {
     flex-shrink: 0;
+  }
+  [data-claude-lifted-tabs]:not(#claude-lifted-tabs) [data-claude-terminal-tab] {
+    min-width: 0 !important;
+    max-width: 100% !important;
   }
   [data-claude-terminal-tab] {
     display: flex;
@@ -2237,9 +3238,6 @@ html[data-claude-chat-look='true'][data-hermes-theme][data-claude-expanded='term
 html[data-claude-chat-look='true'][data-hermes-theme][data-claude-expanded='terminal'] [data-tree-split] > div > [data-tree-group='grp-terminal']:not([data-pane-host]):not(#claude-terminal-expanded) {
   margin-top: var(--cs-card-top, 40px) !important;
 }
-html[data-claude-chat-look='true'][data-hermes-theme][data-claude-expanded='terminal'] [data-claude-pane-tools] {
-  visibility: hidden !important;
-}
 /* Expanded Files: the same as the expanded terminal, for the Files card. */
 html[data-claude-chat-look='true'][data-hermes-theme][data-claude-expanded='files'] [data-tree-split] > div:not(:has([data-tree-group='grp-files'])):not(:has([data-tree-group='grp-sessions'])) {
   display: none !important;
@@ -2249,19 +3247,15 @@ html[data-claude-chat-look='true'][data-hermes-theme][data-claude-expanded='file
   max-width: none !important;
   max-height: none !important;
 }
-html[data-claude-chat-look='true'][data-hermes-theme][data-claude-expanded='files'] [data-claude-pane-tools] {
-  visibility: hidden !important;
-}
 /* Claude Code's Files header: "Files" on the left; Hermes' own tree tools
  (gitignored files, refresh, collapse all), then expand and close. */
 html[data-claude-chat-look='true'][data-hermes-theme] {
   [data-claude-files-header='true'] {
-    height: 32px !important;
-    padding: 0 8px 0 14px !important;
+    height: var(--cs-bar-height) !important;
+    box-sizing: border-box !important;
+    padding: var(--cs-bar-padding-top) 8px var(--cs-bar-padding-bottom) 14px !important;
     align-items: center !important;
-    gap: 4px !important;
-  }
-  [data-claude-files-header='true'] {
+    gap: var(--cs-bar-gap) !important;
     > div:first-child {
       flex: 1 1 auto;
       min-width: 0;
@@ -2274,7 +3268,7 @@ html[data-claude-chat-look='true'][data-hermes-theme] {
       display: none !important;
     }
     > div:first-child > span::before {
-      content: 'Files';
+      content: var(--cs-text-files, 'Files');
       font-size: 14px;
       font-weight: 400;
       line-height: 20px;
@@ -2283,9 +3277,9 @@ html[data-claude-chat-look='true'][data-hermes-theme] {
     > button {
       display: grid !important;
       place-items: center !important;
-      width: 24px !important;
-      height: 24px !important;
-      border-radius: 6px !important;
+      width: var(--cs-bar-button-size) !important;
+      height: var(--cs-bar-button-size) !important;
+      border-radius: var(--cs-bar-button-radius) !important;
       color: var(--cs-ink-2) !important;
       transition: background-color 60ms cubic-bezier(.165, .84, .44, 1) !important;
       /* Hermes reveals these on hover; Claude's header tools always show. */
@@ -2305,7 +3299,7 @@ html[data-claude-chat-look='true'][data-hermes-theme] {
     > [data-claude-terminal-header='files-actions'] {
       display: flex;
       align-items: center;
-      gap: 4px;
+      gap: var(--cs-bar-gap);
     }
   }
   /* A narrow Files card (beside Changes, a small window): the title gives way
@@ -2319,8 +3313,6 @@ html[data-claude-chat-look='true'][data-hermes-theme] {
     [data-claude-files-header='true'] {
       padding: 0 4px !important;
       gap: 0 !important;
-    }
-    [data-claude-files-header='true'] {
       > div:first-child {
         flex: 1 1 0 !important;
         overflow: hidden;
@@ -2333,9 +3325,9 @@ html[data-claude-chat-look='true'][data-hermes-theme] {
         margin-left: 0;
       }
       button {
-        width: 22px !important;
-        min-width: 22px !important;
-        height: 22px !important;
+        width: var(--cs-bar-button-size) !important;
+        min-width: var(--cs-bar-button-size) !important;
+        height: var(--cs-bar-button-size) !important;
         flex: none !important;
       }
     }
@@ -2428,7 +3420,7 @@ html[data-claude-chat-look='true'][data-hermes-theme][data-claude-file-joined][d
   display: flex;
   flex-shrink: 0;
   align-items: center;
-  gap: 2px;
+  gap: var(--cs-bar-gap);
   margin-left: auto;
   padding-right: 8px;
 }
@@ -2607,7 +3599,7 @@ html[data-claude-chat-look='true'][data-hermes-theme][data-claude-file-over][dat
   display: flex;
   flex-shrink: 0;
   align-items: center;
-  gap: 2px;
+  gap: var(--cs-bar-gap);
   margin-left: auto;
   padding-right: 8px;
 }
@@ -2623,12 +3615,15 @@ html[data-claude-chat-look='true'][data-hermes-theme] [data-tree-split] [role='s
 /* Files closed on its own (see installClaudePaneTools): hide its card, and the
  rail above the terminal once nothing else is left in it. */
 html[data-claude-chat-look='true'][data-hermes-theme][data-claude-files-hidden='true'] [data-tree-split] > div:has(> [data-tree-group='grp-files']),
-html[data-claude-chat-look='true'][data-hermes-theme][data-claude-files-hidden='true'] [data-tree-split] > div:has(> [data-tree-split] > div > [data-tree-group='grp-files']):not(:has(> [data-tree-split] > div:not([style*='display: none']) > [data-tree-group]:not([data-tree-group='grp-files']))) {
+html[data-claude-chat-look='true'][data-hermes-theme][data-claude-files-hidden='true'] [data-tree-split] > div[data-claude-has~="child-tree-split-div-tree-group-grp-files"]:not([data-claude-has~="child-tree-split-div-not-style-display-none-tree-gro"]) {
   display: none !important;
 }
+html[data-claude-chat-look='true'] [data-claude-pet-passthrough] {
+  pointer-events: none !important;
+}
 html[data-claude-chat-look='true'][data-hermes-theme] {
-  [data-titlebar-cluster='right'] {
-    top: var(--titlebar-controls-top) !important;
+  [data-titlebar-cluster]:not([data-claude-titlebar-aligned]) {
+    top: var(--cs-bar-controls-top) !important;
   }
   /* Portaled pane bodies (browser, terminal) sit inside the card's lower edge. */
   [data-pane-host]:not([data-pane-host='workspace']) {
@@ -2714,8 +3709,6 @@ html[data-claude-chat-look='true'][data-hermes-theme] {
   [data-tool-row][data-tool-open] {
     border: 1px solid var(--cs-tone-2d2d2d) !important;
     border-radius: 8px !important;
-  }
-  [data-tool-row][data-tool-open] {
     > div:first-child {
       border-bottom: 0 !important;
     }
@@ -2756,8 +3749,8 @@ html[data-claude-chat-look='true'][data-hermes-theme] {
   }
   [data-claude-stack] {
     :is([data-tool-summary], [data-tool-row] > div:first-child) .whitespace-nowrap {
-      font-size: 13px !important;
-      line-height: 19px !important;
+      font-size: calc(13px * var(--chat-text-scale, 1)) !important;
+      line-height: calc(19px * var(--chat-text-scale, 1)) !important;
     }
     :is([data-tool-summary], [data-tool-row] > div:first-child) .whitespace-nowrap:not(.text-destructive, [class*='amber']) {
       color: var(--cs-ink-3);
@@ -2771,10 +3764,10 @@ html[data-claude-chat-look='true'][data-hermes-theme] {
   }
   [data-tool-group] [data-tool-summary] button .whitespace-nowrap,
   [data-tool-row] button[aria-expanded] .whitespace-nowrap {
-    font-size: 14px !important;
+    font-size: calc(14px * var(--chat-text-scale, 1)) !important;
   }
   [data-tool-group][data-claude-has~="child-tool-summary"] {
-    > div:not([data-tool-summary]):not(:has(.tool-ticker)):not(.tool-ticker):not(:empty) {
+    > div:not([data-tool-summary]):not([data-claude-has~="tool-ticker"]):not(.tool-ticker):not(:empty) {
       gap: 0 !important;
       margin-top: 6px;
       overflow: hidden;
@@ -2842,13 +3835,13 @@ html[data-claude-chat-look='true'][data-hermes-theme] {
       padding: 4px 0 0 !important;
       background: transparent !important;
       font-family: ui-monospace, 'Cascadia Mono', Consolas, monospace !important;
-      font-size: 12px !important;
-      line-height: 17px !important;
+      font-size: calc(12px * var(--chat-text-scale, 1)) !important;
+      line-height: calc(17px * var(--chat-text-scale, 1)) !important;
     }
     > div:nth-child(2) code {
       font-family: ui-monospace, 'Cascadia Mono', Consolas, monospace !important;
-      font-size: 12px !important;
-      line-height: 17px !important;
+      font-size: calc(12px * var(--chat-text-scale, 1)) !important;
+      line-height: calc(17px * var(--chat-text-scale, 1)) !important;
     }
   }
   /* Running: the step's spinner slot shows Claude's dots; so does its group. */
@@ -2860,25 +3853,21 @@ html[data-claude-chat-look='true'][data-hermes-theme] {
       visibility: hidden;
     }
   }
-  [data-tool-row] [role='status']:has(.glyph-spinner),
+  [data-tool-row] [role='status'][data-claude-has~="glyph-spinner"],
   [data-tool-group][data-claude-has~="tool-row-role-status-glyph-spinner"] > [data-tool-summary] button::before {
     position: relative;
   }
-  [data-tool-row] [role='status']:has(.glyph-spinner)::before,
+  [data-tool-row] [role='status'][data-claude-has~="glyph-spinner"]::before,
   [data-tool-group][data-claude-has~="tool-row-role-status-glyph-spinner"] > [data-tool-summary] button::before {
     content: '';
     flex: none;
     display: block;
     width: 12px;
     height: 12px;
-    background:
-    radial-gradient(circle, #D97757 1.3px, transparent 1.7px) 50% 0 / 4px 4px no-repeat,
-    radial-gradient(circle, #D97757 1.3px, transparent 1.7px) 100% 50% / 4px 4px no-repeat,
-    radial-gradient(circle, #D97757 1.3px, transparent 1.7px) 50% 100% / 4px 4px no-repeat,
-    radial-gradient(circle, #D97757 1.3px, transparent 1.7px) 0 50% / 4px 4px no-repeat;
+    background: ${WORKING_DOTS};
     animation: claude-working-turn 1.6s steps(8) infinite;
   }
-  [data-tool-row] [role='status']:has(.glyph-spinner)::before {
+  [data-tool-row] [role='status'][data-claude-has~="glyph-spinner"]::before {
     position: absolute;
     inset: 1px;
     width: auto;
@@ -2890,7 +3879,7 @@ html[data-claude-chat-look='true'][data-hermes-theme] {
   }
 }
 @media (prefers-reduced-motion: reduce) {
-  html[data-claude-chat-look='true'][data-hermes-theme] [data-tool-row] [role='status']:has(.glyph-spinner)::before,
+  html[data-claude-chat-look='true'][data-hermes-theme] [data-tool-row] [role='status'][data-claude-has~="glyph-spinner"]::before,
   html[data-claude-chat-look='true'][data-hermes-theme] [data-tool-group][data-claude-has~="tool-row-role-status-glyph-spinner"] > [data-tool-summary] button::before {
     animation: none;
   }
@@ -2900,7 +3889,7 @@ html[data-claude-chat-look='true'][data-hermes-theme] {
 html[data-claude-chat-look='true'][data-hermes-theme] {
   [data-tool-group] {
     .tool-ticker button[aria-expanded] .whitespace-nowrap {
-      font-size: 14px !important;
+      font-size: calc(14px * var(--chat-text-scale, 1)) !important;
     }
     /* Its live step can carry data-tool-open; inside the ticker that must not
      draw the opened step's rounded box (a cramped pill). */
@@ -2947,8 +3936,8 @@ html[data-claude-chat-look='true'][data-hermes-theme] {
     gap: 8px;
   }
   [data-claude-payload-empty] {
-    font-size: 13px;
-    line-height: 19px;
+    font-size: calc(13px * var(--chat-text-scale, 1));
+    line-height: calc(19px * var(--chat-text-scale, 1));
     color: var(--cs-ink-3);
   }
   [data-tool-row] [data-claude-payload] pre {
@@ -2960,8 +3949,8 @@ html[data-claude-chat-look='true'][data-hermes-theme] {
     overflow-wrap: anywhere;
     background: transparent !important;
     font-family: ui-monospace, 'Cascadia Mono', Consolas, monospace !important;
-    font-size: 12px !important;
-    line-height: 17px !important;
+    font-size: calc(12px * var(--chat-text-scale, 1)) !important;
+    line-height: calc(17px * var(--chat-text-scale, 1)) !important;
   }
   [data-claude-payload-well] {
     display: flex;
@@ -2983,7 +3972,7 @@ html[data-claude-chat-look='true'][data-hermes-theme] {
     display: flex;
     flex-shrink: 0;
     align-items: center;
-    height: 17px;
+    height: calc(17px * var(--chat-text-scale, 1));
     color: var(--cs-ink-3);
     font-size: 12px;
     opacity: 0;
@@ -3087,10 +4076,10 @@ html[data-claude-chat-look='true'][data-hermes-theme] {
     white-space: nowrap;
   }
   /* A named file reads as Claude's link: the text colour at rest, underlined
-   under the pointer. (Hermes has no way to open a file from here, so a press
-   still opens the line.) */
+   under the pointer; a press opens it in the Files card. */
   [data-claude-tool-stack-file] {
     color: var(--cs-ink, var(--foreground));
+    cursor: pointer;
   }
   [data-claude-tool-stack-file]:hover {
     text-decoration: underline;
@@ -3139,11 +4128,7 @@ html[data-claude-chat-look='true'][data-hermes-theme] {
     height: 12px;
     margin-right: 6px;
     vertical-align: -1px;
-    background:
-    radial-gradient(circle, #D97757 1.3px, transparent 1.7px) 50% 0 / 4px 4px no-repeat,
-    radial-gradient(circle, #D97757 1.3px, transparent 1.7px) 100% 50% / 4px 4px no-repeat,
-    radial-gradient(circle, #D97757 1.3px, transparent 1.7px) 50% 100% / 4px 4px no-repeat,
-    radial-gradient(circle, #D97757 1.3px, transparent 1.7px) 0 50% / 4px 4px no-repeat;
+    background: ${WORKING_DOTS};
     animation: claude-working-turn 1.6s steps(8) infinite;
   }
   [data-claude-tool-stack] {
@@ -3311,7 +4296,7 @@ html[data-claude-chat-look='true'][data-hermes-theme] {
       color: var(--cs-tone-ec7e7e);
     }
     > div:nth-child(2) > .text-destructive::after {
-      content: 'Not applied';
+      content: var(--cs-text-not-applied, 'Not applied');
       color: var(--cs-ink-2);
     }
   }
@@ -3326,8 +4311,6 @@ html[data-claude-chat-look='true'][data-hermes-theme] {
     gap: 12px;
     padding: 12px;
     animation: claude-approval-in 160ms ease-out;
-  }
-  [data-slot='tool-approval-card'] {
     > :is(div, pre) {
       padding: 0 !important;
     }
@@ -3336,16 +4319,16 @@ html[data-claude-chat-look='true'][data-hermes-theme] {
       font-size: 0 !important;
     }
     > div:first-child > span:first-of-type::before {
-      content: 'Allow Hermes to run this command?';
+      content: var(--cs-text-approval-question, 'Allow Hermes to run this command?');
       font-size: 13px;
       color: var(--cs-ink);
     }
     [data-approval-deny]::before {
-      content: 'Deny';
+      content: var(--cs-text-approval-deny, 'Deny');
       font-size: 12px;
     }
     [data-approval-run]::before {
-      content: 'Allow once';
+      content: var(--cs-text-approval-allow-once, 'Allow once');
       font-size: 12px;
     }
     [data-approval-run] > span {
@@ -3376,11 +4359,7 @@ html[data-claude-chat-look='true'][data-hermes-theme] {
       content: '';
       position: absolute;
       inset: 0;
-      background:
-      radial-gradient(circle, #D97757 1.3px, transparent 1.7px) 50% 0 / 4px 4px no-repeat,
-      radial-gradient(circle, #D97757 1.3px, transparent 1.7px) 100% 50% / 4px 4px no-repeat,
-      radial-gradient(circle, #D97757 1.3px, transparent 1.7px) 50% 100% / 4px 4px no-repeat,
-      radial-gradient(circle, #D97757 1.3px, transparent 1.7px) 0 50% / 4px 4px no-repeat;
+      background: ${WORKING_DOTS};
       animation: claude-working-turn 1.6s steps(8) infinite;
     }
   }
@@ -3564,26 +4543,10 @@ html[data-claude-chat-look='true'][data-hermes-theme] {
     border-top: 1px solid var(--cs-menu-edge);
     color: var(--cs-ink-3);
     font-size: 12.5px;
-  }
-  [data-claude-palette-foot] {
     > span {
       display: inline-flex;
       align-items: center;
       gap: 6px;
-    }
-    kbd {
-      display: inline-grid;
-      min-width: 16px;
-      height: 16px;
-      box-sizing: border-box;
-      place-items: center;
-      padding: 0 4px;
-      border: 1px solid var(--cs-tone-4a4a48);
-      border-radius: 4px;
-      color: var(--cs-tone-a5a49a);
-      font: inherit;
-      font-size: 10.5px;
-      line-height: 14px;
     }
   }
 }
@@ -3601,7 +4564,7 @@ html[data-claude-chat-look='true'][data-hermes-theme] {
   [data-claude-search-dialog] {
     position: fixed;
     inset: 0;
-    z-index: var(--z-modal, 150);
+    z-index: var(--z-modal, 130);
     display: grid;
     place-items: center;
     background: var(--cs-backdrop, rgb(0 0 0 / 50%));
@@ -3627,8 +4590,6 @@ html[data-claude-chat-look='true'][data-hermes-theme] {
     align-items: center;
     gap: 8px;
     padding: 0 14px 0 22px;
-  }
-  [data-claude-search-head] {
     > input {
       flex: 1;
       min-width: 0;
@@ -3655,7 +4616,7 @@ html[data-claude-chat-look='true'][data-hermes-theme] {
     cursor: pointer;
   }
   [data-claude-search-close]:hover {
-    background: var(--cs-menu-hover);
+    background: var(--cs-solid-hover);
   }
   [data-claude-search-tabs] {
     display: flex;
@@ -3665,8 +4626,6 @@ html[data-claude-chat-look='true'][data-hermes-theme] {
     scrollbar-width: none;
     padding: 0 16px 12px;
     border-bottom: 1px solid var(--cs-menu-edge);
-  }
-  [data-claude-search-tabs] {
     > button {
       flex: none;
       white-space: nowrap;
@@ -3771,7 +4730,7 @@ html[data-claude-chat-look='true'][data-hermes-theme] {
     cursor: pointer;
   }
   [data-claude-search-more]:hover {
-    background: var(--cs-menu-hover);
+    background: var(--cs-solid-hover);
   }
   [data-claude-search-enter] {
     color: var(--cs-ink-3);
@@ -3786,8 +4745,6 @@ html[data-claude-chat-look='true'][data-hermes-theme] {
     gap: 10px;
     color: var(--cs-ink-2);
     text-align: center;
-  }
-  [data-claude-search-empty] {
     > p {
       margin: 0;
       color: var(--cs-ink);
@@ -3822,7 +4779,7 @@ html[data-claude-chat-look='true'][data-hermes-theme] {
     align-items: center;
     gap: 6px;
   }
-  :is([data-claude-search-foot], [data-claude-search-row-menu]) kbd {
+  :is([data-claude-search-foot], [data-claude-search-row-menu], [data-claude-palette-foot]) kbd {
     display: inline-grid;
     min-width: 16px;
     height: 16px;
@@ -3853,8 +4810,6 @@ html[data-claude-chat-look='true'][data-hermes-theme] {
     padding: 6px 8px 8px;
     margin-bottom: 4px;
     border-bottom: 1px solid var(--cs-menu-edge);
-  }
-  [data-claude-search-row-menu-head] {
     > strong {
       font-weight: 600;
     }
@@ -3906,17 +4861,16 @@ html[data-claude-chat-look='true'][data-hermes-theme] {
 html:not([data-claude-chat-look='true']) [data-claude-ascii-backdrop] {
   display: none !important;
 }
-/* Claude Code's session sidebar is 234 CSS px at 100 % (292 device px at
- 125 %): the sized track opens there and its sash drags it between
- Claude's 200 and 420px (--cs-rail-width, installClaudePaneTools),
+/* Claude Code's session sidebar is 288 CSS px: the sized track opens there
+ and its sash drags it between Claude's 200 and 420px (--cs-rail-width, installClaudePaneTools),
  below Hermes' own 237px floor; minimized (flex: 0 0) and collapsed
  sidebars stay native. */
 html[data-claude-chat-look='true'][data-hermes-theme] {
   [data-tree-split] {
-    > div:has(> [data-tree-group='grp-sessions']):not([style*='display: none']):not([style*='flex: 0 0']):not([style*='flex:0 0']) {
-      flex: 0 0 var(--cs-rail-width, 234px) !important;
+    > div[data-claude-has~="child-tree-group-grp-sessions"]:not([style*='display: none']):not([style*='flex: 0 0']):not([style*='flex:0 0']) {
+      flex: 0 0 var(--cs-rail-width, 288px) !important;
       min-width: 0 !important;
-      max-width: var(--cs-rail-width, 234px) !important;
+      max-width: var(--cs-rail-width, 288px) !important;
     }
     > div[data-claude-has~="child-tree-group-grp-sessions"]:not([style*='display: none']):not([style*='flex: 0 0']):not([style*='flex:0 0'])
   [data-tour='sessions-sidebar'] {
@@ -3957,22 +4911,32 @@ html[data-claude-chat-look='true'][data-hermes-theme] {
   [data-tour='sessions-sidebar'] .session-row-tail {
     display: none !important;
   }
-  /* Sidebar header: Sessions / Bots become Claude's segmented chat/code toggle
-   (#1D1D1D track, #343434 active segment). */
+  /* Claude's row menu button: 24px, 6px radius, 4px from the row's end. */
+  [data-tour='sessions-sidebar'] button[data-session-actions] {
+    width: 24px !important;
+    height: 24px !important;
+    margin-right: -4px;
+    border-radius: 6px !important;
+  }
+  /* Sidebar header: Sessions / Bots become Claude's app switch, a 70x28
+   segmented control (#1D1D1D track, #343434 active segment): a 1px inner
+   padding, 34x26 segments. */
   [data-zone-tabstrip='grp-sessions'] {
     [role='tablist'] {
       flex: 0 0 auto !important;
       align-self: center;
-      gap: 2px;
-      height: 30px;
-      padding: 3px;
-      border-radius: 8px;
+      gap: 0;
+      box-sizing: border-box;
+      width: var(--cs-app-switch-width);
+      height: var(--cs-bar-button-size);
+      padding: var(--cs-app-switch-padding);
+      border-radius: var(--cs-app-switch-radius);
       background: var(--cs-switch-track);
     }
     [data-slot='pane-tab'] {
-      height: 24px !important;
+      height: var(--cs-app-switch-segment-height) !important;
       border: 0 !important;
-      border-radius: 6px !important;
+      border-radius: var(--cs-app-switch-segment-radius) !important;
       background: transparent !important;
       box-shadow: none !important;
       color: var(--cs-ink-3) !important;
@@ -4000,9 +4964,9 @@ html[data-claude-chat-look='true'][data-hermes-theme] {
   [data-tree-group] {
     [data-zone-tabstrip='grp-sessions'] [role='tab'][data-slot='pane-tab'] {
       justify-content: center !important;
-      width: 30px !important;
-      min-width: 30px !important;
-      max-width: 30px !important;
+      width: var(--cs-app-switch-segment-width) !important;
+      min-width: var(--cs-app-switch-segment-width) !important;
+      max-width: var(--cs-app-switch-segment-width) !important;
       padding: 0 !important;
     }
     [data-zone-tabstrip='grp-sessions'] [role='tab'][data-slot='pane-tab'] > * {
@@ -4022,19 +4986,22 @@ html[data-claude-chat-look='true'][data-hermes-theme] {
   [data-zone-tabstrip='grp-sessions'] {
     [role='tab'][data-tree-tab='sessions'] {
       order: 1;
-      --cs-switch-icon: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16' fill='none' stroke='black' stroke-width='1.3' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M13.25 7.25c0 2.9-2.35 4.75-5.25 4.75-.75 0-1.45-.1-2.1-.35L2.75 13l.9-2.55C3.05 9.6 2.75 8.45 2.75 7.25 2.75 4.35 5.1 2.5 8 2.5s5.25 1.85 5.25 4.75z'/%3E%3C/svg%3E");
+      --cs-switch-icon: ${SESSIONS_SWITCH_ICON};
     }
     [role='tab']:not([data-tree-tab='sessions']) {
       order: 2;
-      --cs-switch-icon: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16' fill='none' stroke='black' stroke-width='1.3' stroke-linecap='round' stroke-linejoin='round'%3E%3Crect x='2.75' y='5' width='10.5' height='8' rx='2'/%3E%3Cpath d='M8 5V2.75M1.25 8.5v1.5M14.75 8.5v1.5M6.25 10.75h3.5'/%3E%3Ccircle cx='8' cy='2.25' r='.5' fill='black'/%3E%3Ccircle cx='5.75' cy='8.25' r='.7' fill='black' stroke='none'/%3E%3Ccircle cx='10.25' cy='8.25' r='.7' fill='black' stroke='none'/%3E%3C/svg%3E");
+      --cs-switch-icon: ${BOTS_SWITCH_ICON};
     }
   }
   /* Tabs take a press, not a grab: Hermes' open-hand cursor (they can still be
-   dragged) gives way to the arrow, as on Claude's. */
+   dragged) gives way to the arrow, as on Claude's; their × keeps the hand. */
   [data-zone-tabstrip],
   [data-zone-tabstrip] [role='tab'],
-  [data-zone-tabstrip] [role='tab'] * {
+  [data-zone-tabstrip] [role='tab'] :not(button, button *) {
     cursor: default !important;
+  }
+  [data-zone-tabstrip] [role='tab'] button {
+    cursor: pointer !important;
   }
   /* The sidebar's chat / bot toggle and arrows take the hand cursor. */
   [data-zone-tabstrip='grp-sessions'] [role='tab'],
@@ -4046,22 +5013,22 @@ html[data-claude-chat-look='true'][data-hermes-theme] {
     display: flex;
     order: 0;
     align-items: center;
-    gap: 2px;
+    gap: var(--cs-bar-gap);
     margin-left: 2px;
     -webkit-app-region: no-drag;
   }
-  /* Claude's arrows are 24px ghost buttons in the secondary ink; hovered, the
+  /* Claude's arrows are bar-button ghost buttons in the secondary ink; hovered, the
    ink goes to the text colour over the chrome hover fill. At an end of the
    history only the glyph dims, to half. */
   [data-claude-sidebar-history] {
     > button {
       display: grid;
       place-items: center;
-      width: 24px;
-      height: 24px;
+      width: var(--cs-bar-button-size);
+      height: var(--cs-bar-button-size);
       padding: 0;
       border: 0;
-      border-radius: 6px;
+      border-radius: var(--cs-bar-button-radius);
       background: transparent;
       color: var(--cs-rail-ink, var(--cs-ink-2, currentColor));
     }
@@ -4077,22 +5044,10 @@ html[data-claude-chat-look='true'][data-hermes-theme] {
     }
   }
 }
-/* A window in the background: Claude's titlebar controls fade to 35% of the
- text colour and lose their colour (installClaudeTitlebarState). */
-html[data-claude-chat-look='true'][data-hermes-theme][data-claude-window-inactive] :is([data-claude-pane-tool], [data-claude-sidebar-history] > button, [data-claude-title-chevron], [data-titlebar-cluster] button),
-html[data-claude-chat-look='true'][data-hermes-theme][data-claude-window-inactive] [data-titlebar-cluster='left'] button:has(i.codicon-layout-sidebar-left):is(*, :hover) {
-  color: color-mix(in srgb, var(--cs-ink, currentColor) 35%, transparent) !important;
-  filter: grayscale(1);
-}
-@media (hover: none) {
-  html[data-claude-chat-look='true'][data-hermes-theme] :is([data-claude-sidebar-toggle], [data-claude-sidebar-history]) {
-    opacity: 1;
-  }
-}
 html[data-claude-chat-look='true'][data-hermes-theme] {
   [data-claude-sidebar-history] svg {
-    width: 16px;
-    height: 16px;
+    width: var(--cs-bar-icon-size);
+    height: var(--cs-bar-icon-size);
   }
   /* Claude's sidebar toggle is a plain ghost button, never lit. It and the
    arrows rest at 70 % and come up while the sidebar is hovered (the peek
@@ -4108,6 +5063,11 @@ html[data-claude-chat-look='true'][data-hermes-theme][data-claude-sidebar-hovere
 html[data-claude-chat-look='true'][data-hermes-theme] [data-claude-sidebar-toggle]:is(:hover, :focus-visible),
 html[data-claude-chat-look='true'][data-hermes-theme] [data-claude-sidebar-history]:is(:hover, :has(:focus-visible)) {
   opacity: 1;
+}
+@media (hover: none) {
+  html[data-claude-chat-look='true'][data-hermes-theme] :is([data-claude-sidebar-toggle], [data-claude-sidebar-history]) {
+    opacity: 1;
+  }
 }
 html[data-claude-chat-look='true'][data-hermes-theme] {
   [data-titlebar-cluster='left'] {
@@ -4136,14 +5096,14 @@ html[data-claude-chat-look='true'][data-hermes-theme][data-claude-sidebar-folded
  (the sessions-overlay mark). */
 html[data-claude-chat-look='true'][data-hermes-theme] {
   :is([data-narrow-overlay='sessions'], [data-narrow-overlay][data-claude-has~="sessions-overlay"]) {
-    width: min(var(--cs-rail-width, 234px), 85vw) !important;
+    width: min(var(--cs-rail-width, 288px), 85vw) !important;
   }
   :is([data-narrow-overlay='sessions'], [data-narrow-overlay][data-claude-has~="sessions-overlay"]) {
     > :has(> [role='tablist'] > [data-narrow-overlay-tab]) {
       display: flex !important;
       align-items: center !important;
-      height: 36px !important;
-      min-height: 36px !important;
+      height: var(--cs-bar-height) !important;
+      min-height: var(--cs-bar-height) !important;
       padding-left: 49px !important;
       border: 0 !important;
       background: transparent !important;
@@ -4151,24 +5111,26 @@ html[data-claude-chat-look='true'][data-hermes-theme] {
     [role='tablist']:has(> [data-narrow-overlay-tab]) {
       flex: 0 0 auto !important;
       order: 1;
-      gap: 2px;
-      height: 30px;
+      gap: 0;
+      box-sizing: border-box;
+      width: var(--cs-app-switch-width);
+      height: var(--cs-bar-button-size);
       margin-left: auto !important;
       margin-right: 8px !important;
-      padding: 3px;
+      padding: var(--cs-app-switch-padding);
       overflow: visible !important;
-      border-radius: 8px;
+      border-radius: var(--cs-app-switch-radius);
       background: var(--cs-switch-track);
     }
     [data-narrow-overlay-tab] {
       justify-content: center !important;
-      width: 30px !important;
-      min-width: 30px !important;
-      max-width: 30px !important;
-      height: 24px !important;
+      width: var(--cs-app-switch-segment-width) !important;
+      min-width: var(--cs-app-switch-segment-width) !important;
+      max-width: var(--cs-app-switch-segment-width) !important;
+      height: var(--cs-app-switch-segment-height) !important;
       padding: 0 !important;
       border: 0 !important;
-      border-radius: 6px !important;
+      border-radius: var(--cs-app-switch-segment-radius) !important;
       background: transparent !important;
       box-shadow: none !important;
       color: var(--cs-ink-3) !important;
@@ -4197,11 +5159,11 @@ html[data-claude-chat-look='true'][data-hermes-theme] {
     }
     [data-narrow-overlay-tab='sessions'] {
       order: 1;
-      --cs-switch-icon: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16' fill='none' stroke='black' stroke-width='1.3' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M13.25 7.25c0 2.9-2.35 4.75-5.25 4.75-.75 0-1.45-.1-2.1-.35L2.75 13l.9-2.55C3.05 9.6 2.75 8.45 2.75 7.25 2.75 4.35 5.1 2.5 8 2.5s5.25 1.85 5.25 4.75z'/%3E%3C/svg%3E");
+      --cs-switch-icon: ${SESSIONS_SWITCH_ICON};
     }
     [data-narrow-overlay-tab]:not([data-narrow-overlay-tab='sessions']) {
       order: 2;
-      --cs-switch-icon: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16' fill='none' stroke='black' stroke-width='1.3' stroke-linecap='round' stroke-linejoin='round'%3E%3Crect x='2.75' y='5' width='10.5' height='8' rx='2'/%3E%3Cpath d='M8 5V2.75M1.25 8.5v1.5M14.75 8.5v1.5M6.25 10.75h3.5'/%3E%3Ccircle cx='8' cy='2.25' r='.5' fill='black'/%3E%3Ccircle cx='5.75' cy='8.25' r='.7' fill='black' stroke='none'/%3E%3Ccircle cx='10.25' cy='8.25' r='.7' fill='black' stroke='none'/%3E%3C/svg%3E");
+      --cs-switch-icon: ${BOTS_SWITCH_ICON};
     }
   }
 }
@@ -4213,7 +5175,7 @@ html[data-claude-chat-look='true'][data-hermes-theme][data-claude-sidebar-peek] 
   z-index: 60;
   flex: none !important;
   /* (Hermes' own min-width still applies, so it is as wide as docked.) */
-  width: var(--cs-rail-width, 234px) !important;
+  width: var(--cs-rail-width, 288px) !important;
   /* Claude's peek is a popover surface with its layered pop shadow; it
   fades in over 140ms while sliding 4px on its ease-out, and leaves the
   same way before Hermes folds it. */
@@ -4242,12 +5204,12 @@ html[data-claude-chat-look='true'][data-hermes-theme][data-claude-sidebar-peek] 
 /* Swapped to the right, the sidebar's header row (arrows, Sessions/Bots)
  sits on a second line below the pane toggles and window controls. */
 html[data-claude-chat-look='true'][data-hermes-theme][data-claude-sidebar-flipped] [data-tree-group='grp-sessions'][data-window-top] > [data-panel-header] {
-  height: 72px !important;
-  min-height: 72px !important;
+  height: calc(var(--cs-bar-height) * 2) !important;
+  min-height: calc(var(--cs-bar-height) * 2) !important;
 }
 html[data-claude-chat-look='true'][data-hermes-theme][data-claude-sidebar-flipped] [data-tree-group='grp-sessions'][data-window-top] > [data-panel-header] [data-zone-tabstrip='grp-sessions'] {
   position: absolute !important;
-  top: 36px !important;
+  top: var(--cs-bar-height) !important;
   bottom: auto !important;
   left: 0 !important;
   right: 0 !important;
@@ -4292,7 +5254,12 @@ html[data-claude-chat-look='true'][data-hermes-theme] {
     [data-zone-tabstrip='grp-main'] [role='tab']:is([aria-selected='true'], [data-active='true']) {
       max-width: min(640px, 100%) !important;
     }
-    [data-zone-tabstrip='grp-main'] [role='tab']:is([aria-selected='true'], [data-active='true']) > span:has(> button[aria-label='Close']) {
+    [data-zone-tabstrip='grp-main'] [role='tab']:is([aria-selected='true'], [data-active='true']) > span[data-claude-has~="tab-close"] {
+      display: none !important;
+    }
+    /* Claude's header names the open session only: the other sessions kept
+     open in the zone stay reachable from the sidebar, not as header tabs. */
+    [data-zone-tabstrip='grp-main'] [role='tab']:not([aria-selected='true'], [data-active='true']) {
       display: none !important;
     }
   }
@@ -4306,12 +5273,12 @@ html[data-claude-chat-look='true'][data-hermes-theme] {
       display: inline-grid;
       place-items: center;
       flex: none;
-      width: 24px;
-      height: 24px;
+      width: var(--cs-bar-button-size);
+      height: var(--cs-bar-button-size);
       margin-left: 0;
       padding: 0;
       border: 0;
-      border-radius: 6px;
+      border-radius: var(--cs-bar-button-radius);
       background: transparent;
       color: var(--cs-rail-ink, var(--cs-ink-2));
       cursor: pointer;
@@ -4325,12 +5292,13 @@ html[data-claude-chat-look='true'][data-hermes-theme] {
     [data-zone-tabstrip='grp-main'] [role='tab']:is([aria-selected='true'], [data-active='true']) [data-claude-title-chevron]:is(:hover, [aria-expanded='true']) {
       background: var(--cs-quiet-hover, var(--cs-profile-hover));
     }
-    /* Claude's title is itself a button that renames in place: a 6px ghost fill
-     outset by 4px each side on hover, and the text cursor. */
+    /* Claude's title is itself a button that renames in place: a bar-button
+     high, 8px ghost fill outset by 12px each side on hover, and the text cursor. */
     [data-zone-tabstrip='grp-main'] [role='tab']:is([aria-selected='true'], [data-active='true']) span.truncate[data-claude-title-rename] {
-      margin: 0 -4px;
-      padding: 0 4px;
-      border-radius: 6px;
+      margin: 0 -12px;
+      padding: 0 12px;
+      border-radius: var(--cs-bar-button-radius);
+      line-height: var(--cs-bar-button-size);
       cursor: text !important;
     }
     [data-zone-tabstrip='grp-main'] [role='tab']:is([aria-selected='true'], [data-active='true']) span.truncate[data-claude-title-rename]:hover {
@@ -4378,25 +5346,23 @@ html[data-claude-chat-look='true'][data-hermes-theme] {
    1px inset ring under the popover shadow, not a border. */
   [data-claude-title-menu] {
     min-width: 128px;
-    padding: 4px !important;
+    padding: var(--cs-menu-padding) !important;
     border: 0 !important;
-    border-radius: 10px !important;
+    border-radius: var(--cs-menu-radius) !important;
     background: var(--cs-tone-202020) !important;
     box-shadow: inset 0 0 0 1px var(--cs-card-edge, var(--cs-tone-2b2b2b)), var(--cs-pop-shadow) !important;
     font-size: 14px !important;
-  }
-  [data-claude-title-menu] {
     > [role^='menuitem'] {
-      min-height: 28px;
-      padding: 4px 8px !important;
-      border-radius: 6px !important;
+      min-height: var(--cs-menu-item-height);
+      padding: var(--cs-menu-item-padding) !important;
+      border-radius: var(--cs-menu-item-radius) !important;
       font-size: 14px !important;
     }
     > [role^='menuitem']:not([data-variant='destructive']) {
       color: var(--cs-ink) !important;
     }
     > [role^='menuitem']:is([data-highlighted], :hover) {
-      background: var(--cs-tone-313130) !important;
+      background: var(--cs-menu-highlight) !important;
     }
     > [role^='menuitem'] {
       white-space: nowrap;
@@ -4418,11 +5384,11 @@ html[data-claude-chat-look='true'][data-hermes-theme] {
   [data-tree-group] [data-zone-tabstrip='grp-main'] > [role='tablist'] {
     padding-left: 12px;
   }
-  /* Claude's header is a slim, seamless band: 36px, chat colour, no rule. */
+  /* Claude's header is a slim, seamless band: one bar high, chat colour, no rule. */
   [data-tree-group='grp-main'] > div:has(> [data-zone-tabstrip='grp-main']),
   [data-tree-group] [data-zone-tabstrip='grp-main'] {
-    height: 36px !important;
-    min-height: 36px !important;
+    height: var(--cs-bar-height) !important;
+    min-height: var(--cs-bar-height) !important;
     background: var(--cs-canvas) !important;
     border-bottom: 0 !important;
     box-shadow: none !important;
@@ -4436,8 +5402,8 @@ html[data-claude-chat-look='true'][data-hermes-theme] {
       font-size: 13px !important;
     }
     [data-zone-tabstrip='grp-sessions'] [role='tab'] {
-      height: 24px !important;
-      min-height: 24px !important;
+      height: var(--cs-app-switch-segment-height) !important;
+      min-height: var(--cs-app-switch-segment-height) !important;
     }
   }
   /* Claude never dims the composer when the thread is scrolled up (Hermes drops
@@ -4448,6 +5414,7 @@ html[data-claude-chat-look='true'][data-hermes-theme] {
     opacity: 1 !important;
   }
   [data-slot='composer-dock']:not([data-popped-out]) {
+    --composer-shell-pad-block-end: 7px;
     background: var(--cs-canvas);
   }
   [data-slot='composer-dock']:not([data-popped-out])::before {
@@ -4495,15 +5462,15 @@ html[data-claude-chat-look='true'] {
   [data-claude-landing] h1 {
     margin: 0;
     font: inherit;
-    font-size: 20px;
-    line-height: 25px;
+    font-size: 22px;
+    line-height: 28px;
     font-weight: 400;
     letter-spacing: normal;
     text-transform: none;
     color: var(--cs-ink);
   }
-  /* The Spark: 22px in Claude's clay, a pixel low, with one soft pulse when it
-   mounts. A backdrop scene swaps in its own icon and colour (inline). */
+  /* The mark: 22px, a pixel low, with one soft pulse when it mounts. The Spark
+   (the fallback) is drawn in Claude's clay. */
   [data-claude-landing-spark] {
     flex: none;
     width: 22px;
@@ -4516,32 +5483,44 @@ html[data-claude-chat-look='true'] {
     stroke-linejoin: round;
     animation: claude-landing-pulse 0.42s cubic-bezier(0.165, 0.84, 0.44, 1) both;
   }
-  /* "Claude Skin: Your name": a small card over a dim backdrop, in the
-   skin's card, text and clay colours. */
+  /* Hermes' tile keeps the 22px box; the pet's idle frame (192×208) stands a
+     line tall, its pixels kept sharp. */
+  img[data-claude-landing-spark] {
+    object-fit: contain;
+  }
+  img[data-claude-landing-pet] {
+    width: auto;
+    height: 28px;
+    transform: none;
+    image-rendering: pixelated;
+  }
+  /* "Claude Skin: Your name": Claude's dialog (as [data-slot='dialog-content'])
+   over its backdrop, with the Edit sidebar dialog's Done button. */
   [data-claude-name-dialog] {
     position: fixed;
     inset: 0;
     z-index: 10050;
     display: grid;
     place-items: center;
-    background: rgb(0 0 0 / 0.35);
+    background: var(--cs-backdrop, rgb(0 0 0 / 50%));
   }
   [data-claude-name-dialog] {
     > form {
       box-sizing: border-box;
-      width: min(360px, calc(100vw - 32px));
+      width: min(400px, calc(100vw - 32px));
       padding: 18px 20px 16px;
-      border: 1px solid var(--cs-edge, rgb(128 128 128 / 0.25));
-      border-radius: 14px;
+      border: 0;
+      border-radius: 10px;
       background: var(--cs-card, var(--ui-editor-surface-background, #fff));
       color: var(--cs-ink, var(--ui-text-primary, #171717));
-      box-shadow: 0 12px 36px rgb(0 0 0 / 0.18);
+      box-shadow: var(--cs-overlay-edge, inset 0 0 0 1px var(--cs-menu-edge)), 0 4px 8px rgb(11 11 11 / 8%), 0 12px 28px -2px var(--cs-overlay-shadow, rgb(0 0 0 / 24%));
       font-size: 13px;
     }
     h2 {
       margin: 0 0 4px;
-      font-size: 15px;
+      font-size: 14px;
       font-weight: 500;
+      line-height: 18px;
     }
     p {
       margin: 0 0 12px;
@@ -4561,7 +5540,7 @@ html[data-claude-chat-look='true'] {
       outline: none;
     }
     input:focus {
-      border-color: #D97757;
+      border-color: var(--cs-accent, #2A74CD);
     }
     form > div {
       display: flex;
@@ -4581,8 +5560,14 @@ html[data-claude-chat-look='true'] {
     }
     button[data-primary] {
       border-color: transparent;
-      background: #D97757;
-      color: #fff;
+      background: var(--cs-tone-ffffff, #FFFFFF);
+      color: var(--cs-tone-141413, #141413);
+      font-weight: 500;
+    }
+  }
+  @media (prefers-reduced-motion: no-preference) {
+    [data-claude-name-dialog] > form {
+      animation: claude-pop-in 200ms cubic-bezier(.165, .84, .44, 1) both;
     }
   }
 }
@@ -4676,12 +5661,15 @@ html[data-claude-chat-look='true'][data-hermes-theme] {
     margin-left: 2px;
     padding: 0;
     border: 0;
-    border-radius: 6px;
+    border-radius: 8px;
     background: transparent;
     cursor: pointer;
   }
   [data-claude-context-ring]:hover {
     background: var(--cs-quiet-hover);
+  }
+  [data-claude-context-ring][data-empty] {
+    display: none;
   }
   /* Claude has no statusbar. With Hermes' bar switched on (the Smart control and
    the context panel live there), the skin folds the bar itself away; only the
@@ -4691,10 +5679,8 @@ html[data-claude-chat-look='true'][data-hermes-theme] {
     min-height: 0 !important;
     padding: 0 !important;
     border: 0 !important;
-    overflow: visible !important;
+    overflow: clip !important;
     visibility: hidden;
-  }
-  [data-slot='statusbar'] {
     button[data-claude-docked] {
       visibility: visible;
     }
@@ -4705,11 +5691,11 @@ html[data-claude-chat-look='true'][data-hermes-theme] {
       z-index: 5;
       top: var(--cs-dock-top) !important;
       left: var(--cs-dock-left) !important;
-      width: 22px !important;
-      height: 22px !important;
+      width: var(--cs-bar-button-size) !important;
+      height: var(--cs-bar-button-size) !important;
       padding: 0 !important;
       justify-content: center !important;
-      border-radius: 6px !important;
+      border-radius: var(--cs-bar-button-radius) !important;
       transform: translateY(-50%);
       background: transparent;
     }
@@ -4752,10 +5738,10 @@ html[data-claude-chat-look='true'][data-hermes-theme][data-claude-update-shown] 
   margin-bottom: 40px;
 }
 html[data-claude-chat-look='true'][data-hermes-theme][data-claude-update-shown='2'] [data-slot='sidebar-content'] {
-  margin-bottom: 68px;
+  margin-bottom: 72px;
 }
 html[data-claude-chat-look='true'][data-hermes-theme][data-claude-update-shown='3'] [data-slot='sidebar-content'] {
-  margin-bottom: 96px;
+  margin-bottom: 104px;
 }
 [data-claude-update-dock] {
   display: none;
@@ -4901,6 +5887,163 @@ html[data-claude-chat-look='true'][data-hermes-theme] {
   [data-claude-context-pop-bar][data-level='danger'] > div {
     background: var(--cs-tone-ec7e7e, #EC7E7E);
   }
+  /* Claude's session details: with the side panel closed, a column at the
+   conversation's right edge (the conversation keeps to its left); with it
+   open, a card under the bar over the conversation's top right corner. */
+  /* (The id test outranks the conversation zone's own background.) */
+  &[data-claude-details-open]:not([data-claude-panel-frame]) [data-tree-group='grp-main']:not(#claude-details-room) {
+    box-sizing: border-box !important;
+    padding-right: 320px !important;
+    /* The bar strip over the column in the conversation's colour, with no divider in it. */
+    /* (Only that strip: the zone keeps its own colour for its rounded top-left cut.) */
+    background-image: linear-gradient(to left, var(--cs-canvas) 320px, transparent 320px) !important;
+  }
+  [data-claude-details] {
+    position: fixed;
+    /* (Its top rule on the conversation header's own, the bar's last pixel.) */
+    top: calc(var(--cs-bar-height, 45px) - 1px);
+    right: var(--cs-details-right, 0px);
+    bottom: 0;
+    z-index: 25;
+    box-sizing: border-box;
+    width: 320px;
+    overflow-y: auto;
+    padding: 4px 16px 16px;
+    /* Its divider runs below the bar only, not up through it. */
+    border-left: 1px solid var(--cs-edge);
+    border-top: 1px solid var(--cs-edge);
+    /* The conversation's own colour, as Claude's. */
+    background: var(--cs-canvas);
+    color: var(--cs-ink);
+    font-size: 13px;
+    line-height: 18px;
+  }
+  &[data-claude-panel-frame] [data-claude-details] {
+    top: calc(var(--cs-bar-height, 45px) + 6px);
+    right: calc(var(--cs-details-right, 0px) + 12px);
+    bottom: auto;
+    z-index: 40;
+    width: 360px;
+    max-height: calc(100vh - var(--cs-bar-height, 45px) - 120px);
+    border: 1px solid var(--cs-edge);
+    border-radius: 12px;
+    background: var(--cs-canvas);
+    box-shadow: var(--cs-pop-shadow);
+  }
+  [data-claude-details-section] {
+    padding: 12px 0;
+    & + & {
+      border-top: 1px solid var(--cs-edge);
+    }
+  }
+  [data-claude-details-title] {
+    margin-bottom: 6px;
+    font-weight: 500;
+  }
+  [data-claude-details-row] {
+    display: flex;
+    width: 100%;
+    min-height: 32px;
+    align-items: center;
+    gap: 10px;
+    padding: 0;
+    border: 0;
+    background: transparent;
+    color: inherit;
+    font: inherit;
+    text-align: left;
+    > svg {
+      flex: none;
+      width: 16px;
+      height: 16px;
+      color: var(--cs-ink-2);
+    }
+  }
+  button[data-claude-details-row] {
+    cursor: pointer;
+  }
+  [data-claude-details-text] {
+    min-width: 0;
+    flex: 1;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  [data-claude-details-note] {
+    color: var(--cs-ink-3);
+  }
+  [data-claude-details-end] {
+    flex: none;
+    color: var(--cs-ink-3);
+    font-variant-numeric: tabular-nums;
+    &[data-tone='warn'] {
+      color: #E0AF68;
+    }
+    &[data-tone='danger'] {
+      color: var(--cs-tone-ec7e7e, #EC7E7E);
+    }
+  }
+  [data-claude-details-badge] {
+    display: grid;
+    flex: none;
+    width: 16px;
+    height: 16px;
+    place-items: center;
+    border-radius: 4px;
+    background: color-mix(in srgb, var(--cs-ink) 8%, transparent);
+    color: var(--cs-ink-2);
+    font-size: 10px;
+    font-weight: 600;
+  }
+  [data-claude-details-usage] {
+    display: flex;
+    justify-content: space-between;
+    margin: 2px 0 8px;
+    > :last-child {
+      color: var(--cs-ink-3);
+      font-variant-numeric: tabular-nums;
+    }
+  }
+  [data-claude-details] [data-claude-context-pop-bar] {
+    display: flex;
+    height: 6px;
+    margin: 0 0 10px;
+    > span {
+      height: 100%;
+      min-width: 1px;
+    }
+  }
+  [data-claude-details-category] {
+    display: grid;
+    grid-template-columns: 10px minmax(0, 1fr) auto;
+    /* (A percent column only where the window is known.) */
+    &:has(> :nth-child(4)) {
+      grid-template-columns: 10px minmax(0, 1fr) auto 48px;
+    }
+    min-height: 24px;
+    align-items: center;
+    gap: 10px;
+    color: var(--cs-ink-2);
+    > :nth-child(n + 3) {
+      text-align: right;
+      font-variant-numeric: tabular-nums;
+    }
+    > :last-child {
+      color: var(--cs-ink);
+    }
+  }
+  [data-claude-details-swatch] {
+    width: 10px;
+    height: 10px;
+    border-radius: 2px;
+    &[data-free] {
+      background: color-mix(in srgb, var(--cs-ink) 12%, transparent);
+    }
+  }
+  [data-claude-details-more] {
+    min-height: 28px;
+    color: var(--cs-ink-3);
+  }
   [data-claude-context-pop-extra] {
     display: grid;
     gap: 2px;
@@ -4945,7 +6088,7 @@ html[data-claude-chat-look='true'][data-hermes-theme] {
   /* Claude's model pill: "Opus 5.5 Medium" as one control, no chevrons; a
    ghost button, filled (no edge) on hover or while its menu is open. */
   [data-slot='composer-root'] {
-    button[data-tour='model-pill'] > svg,
+    button[data-tour='model-pill']:has(> span) > svg,
     button[data-testid='reasoning-pill'][data-claude-effort] > svg {
       display: none !important;
     }
@@ -4961,18 +6104,46 @@ html[data-claude-chat-look='true'][data-hermes-theme] {
     button[data-testid='reasoning-pill'][data-claude-model-paired] {
       height: 24px !important;
       border: 1px solid transparent !important;
+      border-radius: 8px !important;
       background: transparent !important;
     }
     button[data-tour='model-pill']:has(+ [data-claude-model-paired]) {
-      padding: 0 3px 0 8px !important;
+      position: relative;
+      padding: 0 3px 0 6px !important;
       border-right: 0 !important;
-      border-radius: 6px 0 0 6px !important;
+      border-radius: 8px 0 0 8px !important;
     }
     button[data-testid='reasoning-pill'][data-claude-model-paired] {
+      position: relative;
       margin-left: calc(-1 * var(--composer-control-gap, 4px)) !important;
-      padding: 0 8px 0 3px !important;
+      padding: 0 6px 0 3px !important;
       border-left: 0 !important;
-      border-radius: 0 6px 6px 0 !important;
+      border-radius: 0 8px 8px 0 !important;
+    }
+    /* The pair is one shape: its keyboard focus ring runs round both buttons
+     (each draws its half, joined where they meet). */
+    button[data-tour='model-pill']:focus-visible:has(+ [data-claude-model-paired]),
+    button[data-testid='reasoning-pill'][data-claude-model-paired]:focus-visible {
+      box-shadow: none !important;
+    }
+    div:has(> button[data-tour='model-pill']:focus-visible, > [data-claude-model-paired]:focus-visible) > button[data-tour='model-pill']:has(+ [data-claude-model-paired])::before,
+    div:has(> button[data-tour='model-pill']:focus-visible, > [data-claude-model-paired]:focus-visible) > button[data-testid='reasoning-pill'][data-claude-model-paired]::before {
+      content: '';
+      position: absolute;
+      inset: -1px;
+      border: 1px solid var(--cs-accent, var(--dt-ring, currentColor));
+      box-shadow: inset 0 0 0 1px var(--cs-canvas, Canvas), 0 0 6px 1px var(--cs-focus-glow, transparent);
+      pointer-events: none;
+    }
+    div:has(> button[data-tour='model-pill']:focus-visible, > [data-claude-model-paired]:focus-visible) > button[data-tour='model-pill']:has(+ [data-claude-model-paired])::before {
+      border-right-width: 0;
+      border-radius: 9px 0 0 9px;
+      clip-path: inset(-8px 0 -8px -8px);
+    }
+    div:has(> button[data-tour='model-pill']:focus-visible, > [data-claude-model-paired]:focus-visible) > button[data-testid='reasoning-pill'][data-claude-model-paired]::before {
+      border-left-width: 0;
+      border-radius: 0 9px 9px 0;
+      clip-path: inset(-8px -8px -8px 0);
     }
     /* Lit by its own buttons only, not the context ring beside them. */
     div[data-claude-has~="child-button-tour-model-pill-claude-model-paired"]:has(> button[data-tour='model-pill']:hover) > :is(button[data-tour='model-pill'], [data-claude-model-paired]),
@@ -4984,15 +6155,15 @@ html[data-claude-chat-look='true'][data-hermes-theme] {
   }
 }
 /* The model and effort menus, drawn like Claude's: #202020 behind a hairline
- of the text at 10 %, the popover shadow, 24px rows of 13px text, a blue
+ of the text at 10 %, the popover shadow, 28px rows of 14px text, a blue
  check on the current choice, digits for the favourites, no search, stars or
  per-model badges. They open as Claude's popups do: a 120ms fade from 98 %. */
 :is(html[data-claude-chat-look='true'][data-hermes-theme] [data-claude-model-menu], html[data-claude-chat-look='true'][data-hermes-theme] [data-claude-effort-menu]) {
   min-width: 180px !important;
   width: auto !important;
-  padding: 4px !important;
+  padding: var(--cs-menu-padding) !important;
   border: 1px solid color-mix(in srgb, var(--cs-ink) 10%, transparent) !important;
-  border-radius: 10px !important;
+  border-radius: var(--cs-menu-radius) !important;
   background: var(--cs-tone-202020) !important;
   box-shadow: var(--cs-pop-shadow) !important;
   font-size: 14px !important;
@@ -5017,10 +6188,10 @@ html[data-claude-chat-look='true'][data-hermes-theme] [data-claude-model-menu] [
   display: none !important;
 }
 :is(html[data-claude-chat-look='true'][data-hermes-theme] [data-claude-model-menu], html[data-claude-chat-look='true'][data-hermes-theme] [data-claude-effort-menu]) [role^='menuitem'] {
-  min-height: 32px;
+  min-height: var(--cs-menu-item-height);
   gap: 8px;
-  padding: 6px 8px !important;
-  border-radius: 6px !important;
+  padding: var(--cs-menu-item-padding) !important;
+  border-radius: var(--cs-menu-item-radius) !important;
   font-size: 14px !important;
   line-height: 20px !important;
   color: var(--cs-ink) !important;
@@ -5082,8 +6253,6 @@ html[data-claude-chat-look='true'][data-hermes-theme] {
   [data-claude-model-menu] {
     position: relative;
     overflow: visible !important;
-  }
-  [data-claude-model-menu] {
     [role='group']:not(:has(> [data-slot='dropdown-menu-label'])),
     > [role='menuitem']:not([data-claude-effort-row], [data-claude-more-row]),
     > [role='separator']:not([data-claude-effort-rule], [data-claude-more-rule-top]) {
@@ -5111,9 +6280,9 @@ html[data-claude-chat-look='true'][data-hermes-theme] {
     left: calc(100% + 4px);
     min-width: 180px;
     overflow: hidden;
-    padding: 4px;
+    padding: var(--cs-menu-padding);
     border: 1px solid color-mix(in srgb, var(--cs-ink) 10%, transparent);
-    border-radius: 10px;
+    border-radius: var(--cs-menu-radius);
     background: var(--cs-tone-202020);
     box-shadow: var(--cs-pop-shadow);
   }
@@ -5259,18 +6428,19 @@ html[data-claude-chat-look='true'][data-hermes-theme] [data-slot='composer-surfa
   color: var(--cs-ink-2) !important;
   box-shadow: none !important;
 }
-/* Claude's Files card with files open, measured 1:1 at 125 %: a 32px header
+/* Claude's Files card with files open, measured 1:1 at 125 %: a bar-high header
  holding a 24px tab per open file (the active one on #3C3D46, the preview
  tab, replaced by the next single-clicked file, in italics), each with its
  type icon and an always-shown ×; the tabs share the width. */
 html[data-claude-chat-look='true'][data-hermes-theme]:is([data-claude-file-joined], [data-claude-file-over]) [data-claude-preview-column] > [data-tree-group] > [data-panel-header],
 html[data-claude-chat-look='true'][data-hermes-theme]:is([data-claude-file-joined], [data-claude-file-over]) [data-claude-preview-column] [data-zone-tabstrip] {
-  height: 32px !important;
-  min-height: 32px !important;
+  height: var(--cs-bar-height) !important;
+  min-height: var(--cs-bar-height) !important;
 }
 html[data-claude-chat-look='true'][data-hermes-theme]:is([data-claude-file-joined], [data-claude-file-over]) [data-claude-preview-column] [data-zone-tabstrip] {
-  padding: 4px 0 4px 4px !important;
-  gap: 4px !important;
+  box-sizing: border-box !important;
+  padding: var(--cs-bar-padding-top) 0 var(--cs-bar-padding-bottom) 4px !important;
+  gap: var(--cs-bar-gap) !important;
 }
 html[data-claude-chat-look='true'][data-hermes-theme]:is([data-claude-file-joined], [data-claude-file-over]) [data-claude-preview-column] [data-zone-tabstrip] > [role='tablist'] {
   gap: 4px !important;
@@ -5319,7 +6489,7 @@ html[data-claude-chat-look='true'][data-hermes-theme]:is([data-claude-file-joine
 html[data-claude-chat-look='true'][data-hermes-theme] [role='tab'][data-tree-tab^='preview-tile:file:'][data-claude-preview-tab] span.truncate {
   font-style: italic;
 }
-html[data-claude-chat-look='true'][data-hermes-theme]:is([data-claude-file-joined], [data-claude-file-over]) [data-claude-preview-column] [role='tab'][data-tree-tab^='preview-tile:file:']:not(#claude-file-tab) > span:last-child:has(> button[aria-label='Close']) {
+html[data-claude-chat-look='true'][data-hermes-theme]:is([data-claude-file-joined], [data-claude-file-over]) [data-claude-preview-column] [role='tab'][data-tree-tab^='preview-tile:file:']:not(#claude-file-tab) > span:last-child[data-claude-has~="tab-close"] {
   position: static !important;
   inset: auto !important;
   flex: none !important;
@@ -5441,8 +6611,6 @@ html[data-claude-chat-look='true'][data-hermes-theme] {
   [data-claude-file-name] {
     height: 32px !important;
     padding: 0 8px !important;
-  }
-  [data-claude-file-name] {
     > :is([data-claude-mode='rendered'], [data-claude-mode='source']):not([class~='underline']) {
       width: 24px;
       height: 24px;
@@ -5638,18 +6806,22 @@ html[data-claude-chat-look='true'][data-hermes-theme] {
   /* The Files card's ⋮ menu, as Claude draws it at 125 %: 220px wide, 24px
    rows, blue checks, values and shortcuts in the quiet text colour; the
    submenus open to its left. */
-  [data-claude-files-menu] {
+  :is([data-claude-files-menu], [data-claude-tab-list], [data-claude-changes-search]) {
     position: fixed;
     z-index: 2147483000;
     box-sizing: border-box;
-    min-width: 220px;
-    padding: 4px;
     border: 1px solid var(--cs-menu-edge);
-    border-radius: 10px;
+    border-radius: var(--cs-menu-radius);
     background: var(--cs-menu-bg);
     box-shadow: 0 8px 24px var(--cs-menu-shadow, rgb(0 0 0 / 25%));
     color: var(--cs-ink);
+  }
+  :is([data-claude-files-menu], [data-claude-tab-list]) {
+    min-width: 220px;
+    padding: var(--cs-menu-padding);
     font-size: 14px;
+  }
+  [data-claude-files-menu] {
     line-height: 20px;
     -webkit-app-region: no-drag;
   }
@@ -5660,9 +6832,9 @@ html[data-claude-chat-look='true'][data-hermes-theme] {
     display: flex;
     align-items: center;
     gap: 12px;
-    height: 24px;
-    padding: 0 7px;
-    border-radius: 6px;
+    height: var(--cs-menu-item-height);
+    padding: var(--cs-menu-item-padding);
+    border-radius: var(--cs-menu-item-radius);
     white-space: nowrap;
     cursor: default;
     outline: none;
@@ -5694,7 +6866,7 @@ html[data-claude-chat-look='true'][data-hermes-theme] {
     }
     > [role='separator'] {
       height: 1px;
-      margin: 4px 7px;
+      margin: var(--cs-menu-separator-margin);
       background: var(--cs-menu-edge);
     }
   }
@@ -5798,14 +6970,14 @@ html[data-claude-chat-look='true'][data-hermes-theme]:is([data-claude-file-joine
   position: relative !important;
   padding: 0 !important;
 }
-html[data-claude-chat-look='true'][data-hermes-theme]:is([data-claude-file-joined], [data-claude-file-over]) [data-claude-preview-column] [role='tab'][data-tree-tab^='preview-tile:file:'][data-claude-tab-tight]:not(#claude-file-tab) > span:last-child:has(> button[aria-label='Close']) {
+html[data-claude-chat-look='true'][data-hermes-theme]:is([data-claude-file-joined], [data-claude-file-over]) [data-claude-preview-column] [role='tab'][data-tree-tab^='preview-tile:file:'][data-claude-tab-tight]:not(#claude-file-tab) > span:last-child[data-claude-has~="tab-close"] {
   position: absolute !important;
   inset: 0 !important;
   display: grid !important;
   place-items: center;
   opacity: 0 !important;
 }
-html[data-claude-chat-look='true'][data-hermes-theme]:is([data-claude-file-joined], [data-claude-file-over]) [data-claude-preview-column] [role='tab'][data-tree-tab^='preview-tile:file:'][data-claude-tab-tight]:not(#claude-file-tab):is(:hover, :focus-within) > span:last-child:has(> button[aria-label='Close']) {
+html[data-claude-chat-look='true'][data-hermes-theme]:is([data-claude-file-joined], [data-claude-file-over]) [data-claude-preview-column] [role='tab'][data-tree-tab^='preview-tile:file:'][data-claude-tab-tight]:not(#claude-file-tab):is(:hover, :focus-within) > span:last-child[data-claude-has~="tab-close"] {
   opacity: 1 !important;
 }
 html[data-claude-chat-look='true'][data-hermes-theme]:is([data-claude-file-joined], [data-claude-file-over]) [data-claude-preview-column] [role='tab'][data-tree-tab^='preview-tile:file:'][data-claude-tab-tight]:not(#claude-file-tab):is(:hover, :focus-within) > .pane-tab-content {
@@ -5830,19 +7002,6 @@ html[data-claude-chat-look='true'][data-hermes-theme] {
   [data-claude-tab-more] > svg {
     width: 15px;
     height: 15px;
-  }
-  [data-claude-tab-list] {
-    position: fixed;
-    z-index: 2147483000;
-    box-sizing: border-box;
-    min-width: 220px;
-    padding: 4px;
-    border: 1px solid var(--cs-menu-edge);
-    border-radius: 10px;
-    background: var(--cs-menu-bg);
-    box-shadow: 0 8px 24px var(--cs-menu-shadow, rgb(0 0 0 / 25%));
-    color: var(--cs-ink);
-    font-size: 14px;
   }
   [data-claude-tab-list] {
     > [title] {
@@ -5943,7 +7102,7 @@ html[data-claude-chat-look='true'][data-hermes-theme][data-claude-tree-left][dat
   display: flex !important;
   flex-shrink: 0;
   align-items: center;
-  gap: 2px;
+  gap: var(--cs-bar-gap);
   margin-left: auto;
   padding-right: 8px;
 }
@@ -6031,8 +7190,8 @@ html[data-claude-chat-look='true'][data-hermes-theme] {
     display: flex;
     flex: none;
     align-items: center;
-    gap: 4px;
-    height: 32px;
+    gap: var(--cs-bar-gap);
+    height: var(--cs-bar-height);
     padding: 0 8px 0 6px;
     -webkit-app-region: no-drag;
   }
@@ -6046,9 +7205,9 @@ html[data-claude-chat-look='true'][data-hermes-theme] {
     align-items: center;
     gap: 6px;
     min-width: 0;
-    height: 24px;
+    height: var(--cs-bar-button-size);
     padding: 0 6px 0 8px;
-    border-radius: 6px;
+    border-radius: var(--cs-bar-button-radius);
     color: var(--cs-ink-2);
     font-size: 13px;
     line-height: 19px;
@@ -6084,7 +7243,7 @@ html[data-claude-chat-look='true'][data-hermes-theme] {
   [data-claude-changes-tools] {
     display: flex;
     align-items: center;
-    gap: 2px;
+    gap: var(--cs-bar-gap);
     margin-left: auto;
   }
   [data-claude-changes] {
@@ -6092,9 +7251,9 @@ html[data-claude-chat-look='true'][data-hermes-theme] {
       display: grid;
       flex: none;
       place-items: center;
-      width: 24px;
-      height: 24px;
-      border-radius: 6px;
+      width: var(--cs-bar-button-size);
+      height: var(--cs-bar-button-size);
+      border-radius: var(--cs-bar-button-radius);
       color: var(--cs-ink-2);
     }
     button[data-claude-changes-action]:is(:hover, [aria-expanded='true']) {
@@ -6330,6 +7489,7 @@ html[data-claude-chat-look='true'][data-hermes-theme] {
   [data-claude-diff-actions] > button[data-claude-changes-action] {
     width: 22px !important;
     height: 22px !important;
+    border-radius: 6px;
   }
 }
 /* A header under 15rem keeps no room for Open file. */
@@ -6538,17 +7698,9 @@ html[data-claude-chat-look='true'][data-hermes-theme] {
   }
   /* The changed-files search (Go to file): 22rem, 12 rows in view. */
   [data-claude-changes-search] {
-    position: fixed;
-    z-index: 2147483000;
     display: flex;
     flex-direction: column;
-    box-sizing: border-box;
     max-width: calc(100vw - 16px);
-    border: 1px solid var(--cs-menu-edge);
-    border-radius: 10px;
-    background: var(--cs-menu-bg);
-    box-shadow: 0 8px 24px var(--cs-menu-shadow, rgb(0 0 0 / 25%));
-    color: var(--cs-ink);
     font-size: 13px;
     line-height: 19px;
   }
@@ -6600,8 +7752,6 @@ html[data-claude-chat-look='true'][data-hermes-theme] {
   [data-claude-branch-list] {
     max-height: 300px;
     overflow: auto;
-  }
-  [data-claude-branch-list] {
     > [data-claude-menu-row] {
       display: flex;
       align-items: center;
@@ -6634,24 +7784,101 @@ html[data-claude-chat-look='true'][data-hermes-theme][data-claude-expanded='chan
   max-width: none !important;
   max-height: none !important;
 }
-html[data-claude-chat-look='true'][data-hermes-theme][data-claude-expanded='changes'] [data-claude-pane-tools] {
-  visibility: hidden !important;
-}
 html[data-claude-chat-look='true'][data-hermes-theme] [title]:is([data-project-tree] [role='treeitem'] > div[title]:not([aria-expanded]), [data-claude-tree-results] [title], [data-claude-tab-list] > [title], [data-claude-changes] [title], [data-claude-changes-search] [title]):is([title$='.png' i], [title$='.jpg' i], [title$='.jpeg' i], [title$='.gif' i], [title$='.webp' i], [title$='.bmp' i], [title$='.ico' i], [title$='.svg' i], [title$='.avif' i]),
 html[data-claude-chat-look='true'][data-hermes-theme] [role='tab'][data-tree-tab^='preview-tile:file:']:is([data-tree-tab$='.png' i], [data-tree-tab$='.jpg' i], [data-tree-tab$='.jpeg' i], [data-tree-tab$='.gif' i], [data-tree-tab$='.webp' i], [data-tree-tab$='.bmp' i], [data-tree-tab$='.ico' i], [data-tree-tab$='.svg' i], [data-tree-tab$='.avif' i]) {
   --cs-file-icon: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Crect x='1.5' y='2.5' width='13' height='11' rx='2' fill='%23FF678D'/%3E%3Ccircle cx='5.4' cy='6' r='1.3' fill='%23262731'/%3E%3Cpath d='M2.5 12.2 6.4 8.6l2.2 2 2.1-1.7 2.8 3.3z' fill='%23262731'/%3E%3C/svg%3E");
 }
+/* RTL composer and docked approval controls in CLAUDE_CODE_LAYOUT_CSS. */
+html[data-claude-chat-look='true'][data-hermes-theme][dir='rtl'] {
+  [data-slot='composer-root'] {
+    [data-slot='composer-fade'] > div:last-child > div[class*='[grid-area:controls]'] {
+      margin: 0 0 10px var(--cs-composer-trailing) !important;
+    }
+    [data-slot='composer-fade'] > div:last-child > div[data-claude-has~="child-add-context"] {
+      left: auto !important;
+      right: 8px !important;
+    }
+    [data-slot='composer-fade'] > div:last-child [data-slot='fan-menu-anchor'][data-claude-has~="dictation-anchor"] {
+      left: auto !important;
+      right: 40px !important;
+    }
+    [data-slot='composer-fade'] > div:last-child span[data-claude-has~="child-start-voice"] {
+      left: auto !important;
+      right: 72px !important;
+    }
+    [data-slot='composer-fade'] > div:last-child button[type='submit'] {
+      right: auto !important;
+      left: 8px !important;
+    }
+    [data-slot='composer-fade'] > div:last-child button:has(> .tabler-icon-layers-intersect-2) {
+      right: auto !important;
+      left: 40px !important;
+    }
+    button[data-tour='model-pill']:has(+ [data-claude-model-paired]) {
+      padding: 0 6px 0 3px !important;
+      border-right: 1px solid transparent !important;
+      border-left: 0 !important;
+      border-radius: 0 8px 8px 0 !important;
+    }
+    button[data-testid='reasoning-pill'][data-claude-model-paired] {
+      margin-left: 0 !important;
+      margin-right: calc(-1 * var(--composer-control-gap, 4px)) !important;
+      padding: 0 3px 0 6px !important;
+      border-left: 1px solid transparent !important;
+      border-right: 0 !important;
+      border-radius: 8px 0 0 8px !important;
+    }
+  }
+  [data-slot='statusbar'] button[data-claude-docked][data-claude-docked-rtl] {
+    left: auto !important;
+    right: var(--cs-dock-right) !important;
+  }
+}
 `
 
 
-const CSS = `
+const CSS = `${GEOMETRY_CSS}
+/* One scrollbar for the whole skinned app (thread, panes, diffs, menus, the
+ composer, drawers): Claude's thin, always shown bar, 10px wide with a 6px
+ thumb of the text colour at 35% on no track, and no arrow buttons. It is the
+ ::-webkit-scrollbar form on purpose: the standard scrollbar-width and
+ scrollbar-color properties switch it off and bring Windows' arrows back, so
+ nothing in the skin sets them (a scroller that must stay hidden says
+ scrollbar-width: none). The Ctrl+K search dialog keeps its own. */
+html[data-claude-chat-look='true'] :not([data-claude-search-dialog], [data-claude-search-dialog] *)::-webkit-scrollbar {
+  width: 10px;
+  height: 10px;
+  background: transparent;
+}
+html[data-claude-chat-look='true'] :not([data-claude-search-dialog], [data-claude-search-dialog] *)::-webkit-scrollbar-track,
+html[data-claude-chat-look='true'] :not([data-claude-search-dialog], [data-claude-search-dialog] *)::-webkit-scrollbar-corner {
+  background: transparent;
+}
+html[data-claude-chat-look='true'] :not([data-claude-search-dialog], [data-claude-search-dialog] *)::-webkit-scrollbar-button {
+  display: none;
+  width: 0;
+  height: 0;
+}
+html[data-claude-chat-look='true'] :not([data-claude-search-dialog], [data-claude-search-dialog] *)::-webkit-scrollbar-thumb {
+  min-width: 28px;
+  min-height: 28px;
+  border: 2px solid transparent;
+  border-radius: 999px;
+  background-color: var(--cs-scrollbar-thumb, color-mix(in srgb, var(--cs-ink) 35%, transparent));
+  background-clip: padding-box;
+}
+html[data-claude-chat-look='true'] :not([data-claude-search-dialog], [data-claude-search-dialog] *)::-webkit-scrollbar-thumb:hover {
+  background-color: color-mix(in srgb, var(--cs-ink) 55%, transparent);
+  background-clip: padding-box;
+}
 html[data-claude-chat-look='true'] {
   --sticky-human-top: 0px;
   --cs-canvas: var(--ui-chat-surface-background);
   --cs-rail: var(--ui-sidebar-surface-background);
   --cs-card: var(--dt-card, var(--ui-editor-surface-background));
   --cs-raised: var(--dt-popover, var(--ui-widget-surface-background));
-  --cs-bubble: var(--ui-chat-bubble-background);
+  --cs-bubble-solid: var(--ui-chat-bubble-background);
+  --cs-bubble: var(--dt-user-bubble, var(--cs-bubble-solid));
   --cs-status-panel: color-mix(
     in srgb,
     var(--ui-bg-tertiary, var(--cs-card)) 32.5%,
@@ -6660,7 +7887,6 @@ html[data-claude-chat-look='true'] {
   --cs-ink: var(--ui-text-primary);
   --cs-ink-2: var(--ui-text-secondary);
   --cs-ink-3: var(--ui-text-tertiary);
-  --cs-ink-4: var(--ui-text-quaternary);
   --cs-edge: var(--ui-stroke-secondary);
   --cs-edge-soft: var(--ui-stroke-tertiary);
   --cs-hover: var(--ui-row-hover-background);
@@ -6673,7 +7899,6 @@ html[data-claude-chat-look='true'] {
   --cs-on-brand: var(--dt-primary-foreground);
   --cs-good: var(--ui-green);
   --cs-danger: var(--dt-destructive);
-  --cs-float-shadow: var(--shadow-md);
   /* Claude's ghost button fill (hover, open menu): the text colour at 7.5 %
   in the dark, 5 % in the light. Its popover shadow is black ink in both,
   heavier in the dark. */
@@ -6705,7 +7930,8 @@ html[data-claude-chat-look='true'][data-hermes-theme='claude-chat'] {
   --radius-scalar: 0.6;
   --cs-card: var(--theme-card-seed);
   --cs-raised: var(--theme-elevated-seed);
-  --cs-bubble: var(--theme-bubble-seed);
+  --cs-bubble-solid: var(--theme-bubble-seed);
+  --cs-bubble: var(--dt-user-bubble, var(--cs-bubble-solid));
 }
 /* Dark Claude: the neutrals are the sampled ones, not tinted. */
 html[data-claude-chat-look='true'][data-hermes-theme='claude-chat'][data-hermes-mode='dark'] {
@@ -6721,16 +7947,53 @@ html[data-claude-chat-look='true'][data-hermes-theme='claude-chat']:not([data-he
   --cs-canvas: var(--theme-background-seed);
   --ui-chat-surface-background: var(--cs-canvas);
   --cs-rail: var(--theme-sidebar-seed);
-}
-html[data-claude-chat-look='true'][data-hermes-theme='claude-chat'][data-hermes-mode='dark']:not([data-hermes-glass]) {
   --ui-sidebar-surface-background: var(--theme-sidebar-seed);
 }
 html[data-claude-chat-look='true'][data-hermes-theme='claude-chat'][data-hermes-glass] {
   --cs-canvas: var(--ui-chat-surface-background);
   --cs-rail: var(--ui-sidebar-surface-background);
+  --ui-bg-chrome: var(--theme-background-seed);
+  --ui-bg-sidebar: var(--theme-sidebar-seed);
 }
 html[data-claude-chat-look='true'][data-hermes-theme='claude-chat']:not([data-hermes-glass]),
 html[data-claude-chat-look='true'][data-hermes-theme='claude-chat']:not([data-hermes-glass]) body {
+  background-color: var(--cs-canvas) !important;
+}
+html[data-claude-chat-look='true'][data-hermes-theme^='claude-chat-accent-'] {
+  --theme-stroke-primary-accent-mix: 0%;
+  --theme-stroke-secondary-accent-mix: 0%;
+  --theme-stroke-tertiary-accent-mix: 0%;
+  --theme-fill-primary-accent-mix: 0%;
+  --theme-fill-secondary-accent-mix: 0%;
+  --theme-fill-tertiary-accent-mix: 0%;
+  --theme-row-hover-accent-mix: 0%;
+  --theme-row-active-accent-mix: 0%;
+  --radius-scalar: 0.6;
+  --cs-card: var(--theme-card-seed);
+  --cs-raised: var(--theme-elevated-seed);
+  --cs-bubble-solid: var(--theme-bubble-seed);
+  --cs-bubble: var(--dt-user-bubble, var(--cs-bubble-solid));
+  &[data-hermes-mode='dark'] {
+    --cs-ink: var(--theme-foreground);
+    --cs-edge: var(--dt-border);
+    --cs-edge-soft: var(--dt-composer-ring);
+    --ui-widget-surface-background: var(--theme-elevated-seed);
+  }
+  &:not([data-hermes-glass]) {
+    --cs-canvas: var(--theme-background-seed);
+    --ui-chat-surface-background: var(--cs-canvas);
+    --cs-rail: var(--theme-sidebar-seed);
+    --ui-sidebar-surface-background: var(--theme-sidebar-seed);
+  }
+  &[data-hermes-glass] {
+    --cs-canvas: var(--ui-chat-surface-background);
+    --cs-rail: var(--ui-sidebar-surface-background);
+    --ui-bg-chrome: var(--theme-background-seed);
+    --ui-bg-sidebar: var(--theme-sidebar-seed);
+  }
+}
+html[data-claude-chat-look='true'][data-hermes-theme^='claude-chat-accent-']:not([data-hermes-glass]),
+html[data-claude-chat-look='true'][data-hermes-theme^='claude-chat-accent-']:not([data-hermes-glass]) body {
   background-color: var(--cs-canvas) !important;
 }
 html[data-claude-chat-look='true'][data-claude-composer-width='claude'] {
@@ -6767,8 +8030,6 @@ html[data-claude-chat-look='true'] {
   [data-slot='aui_assistant-message-content'] {
     font-size: var(--conversation-text-font-size, 14px) !important;
     line-height: var(--conversation-line-height, 20px) !important;
-  }
-  [data-slot='aui_assistant-message-content'] {
     pre,
     pre code {
       font-size: calc(0.8125rem * var(--chat-text-scale, 1)) !important;
@@ -6805,11 +8066,12 @@ html[data-claude-chat-look='true'] {
       margin-top: calc(-1 * var(--scaffold-block-gap, 0px)) !important;
     }
   }
-  /* Claude's transcript opens well below the header: its feed keeps a 32px
-   top fade, and the first message starts 60px under the header line. The
-   pinned prompt still sticks to the top once the thread scrolls. */
+  /* Claude's transcript opens below the header: its first row (the "Started on
+   this computer" line) starts 34px under the header line (measured,
+   2026-11-26). The pinned prompt still sticks to the top once the thread
+   scrolls. */
   [data-slot='aui_thread-content'] {
-    padding-top: var(--cs-transcript-top, 60px) !important;
+    padding-top: 34px !important;
   }
   body,
   button,
@@ -6831,7 +8093,12 @@ html[data-claude-chat-look='true'] {
   }
 }
 /* Prompts stay pinned to the thread's top, as Hermes has them, until the
-   Pinned user messages setting turns that off. */
+   Pinned user messages setting turns that off. A conversation without its own
+   header row runs under the bar: there the pin sits below the bar. (With the
+   header row the thread already starts under it, and Hermes' own top holds.) */
+html[data-claude-chat-look='true']:not([data-claude-pinned-user-messages='off']) [data-tree-group='grp-main']:not([data-claude-has~="child-panel-header"]) [data-slot='aui_user-message-root'] {
+  top: var(--cs-bar-height) !important;
+}
 html[data-claude-chat-look='true'][data-claude-pinned-user-messages='off'] [data-slot='aui_user-message-root'] {
   position: static !important;
   top: auto !important;
@@ -6849,6 +8116,51 @@ html[data-claude-chat-look='true'] {
   [data-slot='aui_assistant-message-content'] {
     background: transparent !important;
     color: var(--cs-ink) !important;
+  }
+}
+/* Claude's terminal-style transcript view: mono 13px/1.55 in a centered 960px
+ column with > prefixed prompts and no user bubbles. */
+html[data-claude-chat-look='true'][data-claude-transcript-style='terminal'] {
+  [data-slot='aui_thread-viewport'],
+  [data-slot='aui_thread-content'] {
+    background: var(--cs-terminal-canvas, var(--cs-canvas)) !important;
+  }
+  [data-slot='aui_thread-content'] {
+    max-width: 960px !important;
+    margin-inline: auto !important;
+    gap: 6px !important;
+    padding: 24px 20px 40px !important;
+  }
+  [data-slot='aui_thread-content'],
+  [data-slot='aui_assistant-message-content'],
+  [data-slot='aui_assistant-message-content'] .aui-md,
+  [data-slot='aui_assistant-message-content'] .aui-md :where(p, li, blockquote, table),
+  [data-slot='aui_user-inline-text'],
+  [data-slot='aui_user-message-text'] {
+    font-family: var(--font-mono, ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace) !important;
+    font-size: 13px !important;
+    line-height: 1.55 !important;
+    color: var(--cs-terminal-ink, var(--cs-ink)) !important;
+  }
+  [data-slot='aui_user-message-root'] {
+    justify-content: flex-start !important;
+  }
+  [data-slot='aui_user-message-root'] .composer-human-message {
+    background: transparent !important;
+    border-radius: 0 !important;
+    padding: 2px 0 !important;
+    color: var(--cs-terminal-prompt, var(--cs-ink-2)) !important;
+  }
+  [data-slot='aui_user-message-root'] :is([data-slot='aui_user-message-text'], [data-slot='aui_user-inline-text']) {
+    color: var(--cs-terminal-prompt, var(--cs-ink-2)) !important;
+  }
+  [data-slot='aui_user-message-root'] .composer-human-message::before {
+    content: '> ';
+    color: var(--cs-terminal-marker, var(--cs-ink-3));
+  }
+  [data-slot='aui_thinking-disclosure'] :where(button, span) {
+    color: var(--cs-terminal-dim, var(--cs-ink-3)) !important;
+    font-style: italic !important;
   }
 }
 /* The clean transcript folds a turn only once it is over: the runtime marks
@@ -6871,8 +8183,72 @@ html[data-claude-chat-look='true'][data-claude-clean-transcript='on']
   [data-slot='aui_thinking-disclosure'],
 html[data-claude-chat-look='true'][data-claude-clean-transcript='on']
   [data-slot='aui_turn-pair'][data-claude-clean-settled='true']
-  [data-slot='aui_changed-files'] {
+  [data-slot='aui_changed-files'],
+html[data-claude-chat-look='true'][data-claude-clean-transcript='on']
+  [data-slot='aui_turn-pair'][data-claude-clean-settled='true']
+  [data-claude-todo-card] {
   display: none !important;
+}
+/* Claude's inline task checklist card, rendered from Hermes' todo tool calls. */
+@keyframes claude-todo-spin { to { transform: rotate(360deg); } }
+html[data-claude-chat-look='true'] {
+  [data-claude-todo-card] {
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+    margin: 8px 0 12px;
+    padding: 12px 16px;
+    border: 1px solid var(--cs-edge);
+    border-radius: 10px;
+    background: var(--cs-card-subtle, color-mix(in srgb, var(--cs-ink) 2.5%, transparent));
+  }
+  [data-claude-todo-row] {
+    display: flex;
+    align-items: flex-start;
+    gap: 10px;
+    font-size: 14px;
+    line-height: 20px;
+    color: var(--cs-ink-2);
+  }
+  [data-claude-todo-row][data-status='in_progress'] [data-claude-todo-text] {
+    color: var(--cs-ink);
+    font-weight: 500;
+  }
+  [data-claude-todo-row]:is([data-status='completed'], [data-status='cancelled']) [data-claude-todo-text] {
+    color: var(--cs-ink-3);
+    text-decoration: line-through;
+  }
+  [data-claude-todo-icon] {
+    flex: none;
+    width: 16px;
+    height: 16px;
+    margin-top: 2px;
+    display: grid;
+    place-items: center;
+    color: var(--cs-ink-3);
+  }
+  [data-claude-todo-row][data-status='in_progress'] [data-claude-todo-icon] {
+    color: var(--cs-ink);
+  }
+  [data-claude-todo-row][data-status='in_progress'] [data-claude-todo-icon] svg {
+    animation: claude-todo-spin 1.4s linear infinite;
+  }
+  [data-claude-todo-row][data-status='completed'] [data-claude-todo-icon] {
+    color: var(--cs-ink-2);
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  html[data-claude-chat-look='true'] [data-claude-todo-row][data-status='in_progress'] [data-claude-todo-icon] svg {
+    animation: none;
+  }
+}
+/* Hermes' changed-files, artifact and alert cards framed as the tool and diff
+   cards beside them: 10px corners and a 1px ring of the ink at 10% in place
+   of a border. Hermes' padding and inside stay. */
+html[data-claude-chat-look='true'] :is([data-slot='aui_changed-files'], [data-slot='aui_artifact-card'], [data-slot='aui_markdown-alert']) {
+  border-color: transparent !important;
+  border-radius: 10px !important;
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--cs-ink) 10%, transparent) !important;
 }
 html[data-claude-chat-look='true'] {
   [data-slot='aui_assistant-message-content'],
@@ -6967,6 +8343,7 @@ html[data-claude-chat-look='true'] {
     }
     .aui-md .aui-md-table :is(th, td) {
       padding: 8px !important;
+      line-height: 20px !important;
       border: 0 !important;
       border-radius: 3px;
       vertical-align: top !important;
@@ -7050,6 +8427,7 @@ html[data-claude-chat-look='true'] {
       display: inline-grid !important;
       width: 20px !important;
       height: 20px !important;
+      border-radius: 6px !important;
       place-items: center;
       opacity: 1 !important;
       color: var(--cs-ink-3) !important;
@@ -7065,19 +8443,18 @@ html[data-claude-chat-look='true'] {
       height: 12px !important;
     }
   }
-  /* Claude's scroll-to-bottom: a 24px caret chip with a 6px corner on the
-   panel fill and a hairline ring, centred 32px over the composer, fading in
+  /* Claude's scroll-to-bottom: a 28px secondary icon button on the panel fill
+   with a hairline ring, 20px above the composer and centred over it, fading in
    and out over 150ms. The count Hermes writes beside the arrow stays in the
-   button's label; a pending approval keeps its words behind an accent dot.
-   Hermes' measured composer height leaves out the box's hairline and the
-   skin's 2px deeper dock padding, so 12px over it is Claude's 8px gap. */
+   button's label; a pending approval keeps its words behind an accent dot. */
   .thread-jump-button {
-    bottom: calc(var(--composer-measured-height) + 12px) !important;
-    height: 24px !important;
+    bottom: calc(var(--composer-measured-height) + 20px) !important;
+    min-width: 28px !important;
+    height: 28px !important;
     gap: 6px !important;
     padding: 0 4px !important;
     border: 0 !important;
-    border-radius: 6px !important;
+    border-radius: 8px !important;
     background: var(--cs-raised) !important;
     -webkit-backdrop-filter: none !important;
     backdrop-filter: none !important;
@@ -7095,7 +8472,10 @@ html[data-claude-chat-look='true'] {
     color: var(--cs-ink) !important;
   }
   .thread-jump-button > .codicon {
-    font-size: 12px !important;
+    font-size: 20px !important;
+  }
+  .thread-jump-button:not(.border-primary\\/40) {
+    width: 28px !important;
   }
   .thread-jump-button:not(.border-primary\\/40) > span {
     display: none !important;
@@ -7232,8 +8612,8 @@ html[data-claude-chat-look='true'] {
      (comfortable --cds-font-size-heading / --cds-leading-heading). */
     .composer-human-message,
     :is([data-slot='aui_user-message-text'], [data-slot='aui_user-inline-text']) {
-      font-size: 15px !important;
-      line-height: 20px !important;
+      font-size: calc(15px * var(--chat-text-scale, 1)) !important;
+      line-height: calc(20px * var(--chat-text-scale, 1)) !important;
     }
   }
 }
@@ -7349,12 +8729,10 @@ html[data-claude-chat-look='true'] {
   /* A picked image first shows as Hermes' photo icon while its thumbnail loads:
      the frame is sized from that first moment, so it does not jump when the
      image lands. (The photo icon is AttachmentPill's image fallback; other files
-     show other icons and are left alone.) Labels, tooltips, the upload and error
-     layers and the remove button all keep Hermes' behaviour. */
+     show other icons and become file tiles, below.) Labels, tooltips, the upload
+     and error layers and the remove button all keep Hermes' behaviour. */
   [data-slot='composer-attachments'] {
     gap: 12px !important;
-  }
-  [data-slot='composer-attachments'] {
     .group\\/attachment[data-claude-has~="child-button-first-child-span-first-child-is-img-svg"] > button:first-child {
       /* Claude's thumbnail: 150 device px at 125 % with a one-pixel rim. */
       box-sizing: border-box !important;
@@ -7386,11 +8764,56 @@ html[data-claude-chat-look='true'] {
       object-fit: cover !important;
       border-radius: inherit !important;
     }
+    /* Any other file is Claude's file tile (Claude bundle, 2026-11-29): 120px
+       square, 12px corners, the thumbnails' rim; the name (13px, up to 4 lines)
+       and its detail (12px) on top, Hermes' file-type icon at the foot. Claude's
+       extension badge has no Hermes element to carry it. */
+    .group\\/attachment:not([data-claude-has~="child-button-first-child-span-first-child-is-img-svg"]) > button:first-child {
+      box-sizing: border-box !important;
+      width: 120px !important;
+      height: 120px !important;
+      max-width: 120px !important;
+      padding: 10px !important;
+      flex-direction: column !important;
+      align-items: flex-start !important;
+      justify-content: space-between !important;
+      gap: 4px !important;
+      border: 0.8px solid color-mix(in srgb, var(--cs-ink) 18%, transparent) !important;
+      border-radius: 12px !important;
+      background: transparent !important;
+      box-shadow: none !important;
+      overflow: hidden !important;
+    }
+    .group\\/attachment:not([data-claude-has~="child-button-first-child-span-first-child-is-img-svg"]) > button:first-child:hover:not(:disabled) {
+      background: var(--cs-quiet-hover) !important;
+    }
+    .group\\/attachment:not([data-claude-has~="child-button-first-child-span-first-child-is-img-svg"]) > button:first-child > span:last-child {
+      order: -1;
+      width: 100%;
+    }
+    .group\\/attachment:not([data-claude-has~="child-button-first-child-span-first-child-is-img-svg"]) > button:first-child > span:last-child > span:first-child {
+      display: -webkit-box !important;
+      -webkit-box-orient: vertical;
+      -webkit-line-clamp: 4;
+      white-space: normal !important;
+      overflow-wrap: anywhere;
+      font-size: 13px !important;
+      line-height: 18px !important;
+      font-weight: 400 !important;
+      color: var(--cs-ink) !important;
+    }
+    .group\\/attachment:not([data-claude-has~="child-button-first-child-span-first-child-is-img-svg"]) > button:first-child > span:last-child > span:nth-child(2) {
+      margin-top: 2px;
+      font-size: 12px !important;
+      line-height: 16px !important;
+    }
+    .group\\/attachment:not([data-claude-has~="child-button-first-child-span-first-child-is-img-svg"]) > button:first-child > span:last-child > span:nth-child(2):not([class*='text-destructive']) {
+      color: var(--cs-ink-2) !important;
+    }
     /* The remove button is scaled once, glyph and all, about its centre so it
        stays put. Its glyph's font is not raised as well: the two would multiply
        and the cross would spill out of its circle. */
-    .group\\/attachment[data-claude-has~="child-button-first-child-span-first-child-is-img-svg"]
-  > button:nth-child(2) {
+    .group\\/attachment > button:nth-child(2) {
       transform: scale(2) !important;
       transform-origin: center !important;
       z-index: 2;
@@ -7415,20 +8838,27 @@ html[data-claude-chat-look='true'] {
   [data-slot='aui_user-message-root'][data-claude-long-user='true']:not([data-claude-user-expanded='true']) {
     .sticky-human-clamp {
       position: relative;
-      max-height: 100px !important;
+      min-height: calc(100px * var(--chat-text-scale, 1));
+      max-height: calc(100px * var(--chat-text-scale, 1)) !important;
       overflow: hidden !important;
+    }
+    /* Clipped, never shrunk: Hermes measures this wrapper into
+       --human-msg-full, and a shorter box reads as a short prompt that
+       unfolds, grows and folds again on every frame. */
+    .sticky-human-clamp > * {
+      clip-path: inset(0 0 calc(100% - 80px * var(--chat-text-scale, 1)) 0);
     }
     .sticky-human-clamp::after {
       position: absolute;
       right: 0;
       bottom: 0;
       left: 0;
-      height: 20px;
-      background: var(--cs-bubble);
+      height: calc(20px * var(--chat-text-scale, 1));
+      background: transparent;
       color: var(--cs-ink);
       content: '...';
       font: inherit;
-      line-height: 20px;
+      line-height: calc(20px * var(--chat-text-scale, 1));
     }
   }
   [data-claude-user-expand] {
@@ -7512,24 +8942,24 @@ html[data-claude-chat-look='true'] {
      reasoning that streams in. */
   [data-streaming='true'] {
     [data-slot='aui_thinking-disclosure'] {
-      font-family: var(--font-sans, ${HERMES_FONT}) !important;
-      font-size: 11px !important;
-      line-height: 16.5px !important;
+      font-family: var(--font-sans, ${SYSTEM_FONT}) !important;
+      font-size: calc(11px * var(--chat-text-scale, 1)) !important;
+      line-height: calc(16.5px * var(--chat-text-scale, 1)) !important;
       font-weight: 400 !important;
       color: color-mix(in srgb, var(--cs-ink) 54%, transparent) !important;
     }
     [data-slot='aui_thinking-disclosure'] :where(button, span) {
-      font-family: var(--font-sans, ${HERMES_FONT}) !important;
-      font-size: 11px !important;
-      line-height: 16.5px !important;
+      font-family: var(--font-sans, ${SYSTEM_FONT}) !important;
+      font-size: calc(11px * var(--chat-text-scale, 1)) !important;
+      line-height: calc(16.5px * var(--chat-text-scale, 1)) !important;
       font-weight: 400 !important;
     }
     [data-slot='aui_reasoning-text'],
     [data-slot='aui_reasoning-text'] .aui-md,
     [data-slot='aui_reasoning-text'] .aui-md :where(p, li, blockquote) {
-      font-family: var(--font-sans, ${HERMES_FONT}) !important;
-      font-size: 12px !important;
-      line-height: 15px !important;
+      font-family: var(--font-sans, ${SYSTEM_FONT}) !important;
+      font-size: calc(12px * var(--chat-text-scale, 1)) !important;
+      line-height: calc(15px * var(--chat-text-scale, 1)) !important;
       font-weight: 400 !important;
       color: color-mix(in srgb, var(--cs-ink) 60%, transparent) !important;
     }
@@ -7543,19 +8973,15 @@ html[data-claude-chat-look='true'] {
     background: var(--cs-rail) !important;
   }
   [data-slot='sidebar'] {
+    --ui-row-open-background: transparent;
     .row-hover[class*='ui-row-active-background'],
     [data-active='true'],
     [aria-current='true'] {
       border: 0 !important;
-      border-radius: 10px !important;
+      border-radius: 8px !important;
       outline: 0 !important;
       background: var(--cs-rail-active) !important;
       box-shadow: none !important;
-    }
-    /* Rows are the same size hovered or not: a 10px inset that began on :hover
-       would let Chromium paint one frame at Hermes' 6px first. */
-    .row-hover {
-      border-radius: 10px !important;
     }
     .row-hover:hover:not([class*='ui-row-active-background']):not([data-active='true']):not([aria-current='true']) {
       background: var(--cs-rail-hover) !important;
@@ -7566,7 +8992,7 @@ html[data-claude-chat-look='true'] {
      they are. A picked row keeps its fill under the pointer. */
   [data-tree-group='grp-sessions'] {
     button[aria-label][class~='w-full'][class~='text-left'][class~='hover:bg-(--chrome-action-hover)'] {
-      border-radius: 10px !important;
+      border-radius: 8px !important;
     }
     button[aria-label][class~='w-full'][class~='text-left'][class~='hover:bg-(--chrome-action-hover)']:hover {
       background: var(--cs-rail-hover) !important;
@@ -7629,15 +9055,15 @@ html[data-claude-chat-look='true'] {
     border-left-color: transparent !important;
   }
   /* Without tabs the main pane's header is see-through: the scroller runs up to
-     the pane's top, and Hermes' drag handle and the window controls keep a 36px
+     the pane's top, and Hermes' drag handle and the window controls keep a bar-high
      band. Chat only: pages (Settings, Capabilities, Artifacts, a plugin's) keep
      the band above them, so their header row does not slide under the pane
      toggles and window controls. */
-  [data-tree-group='grp-main'][data-claude-has~="chat-surface"] > [data-panel-header]:not(:has([data-zone-tabstrip])) {
+  [data-tree-group='grp-main'][data-claude-has~="chat-surface"] > [data-panel-header]:not([data-claude-has~="zone-tabstrip"]) {
     position: absolute !important;
     inset: 0 0 auto !important;
-    height: 36px !important;
-    min-height: 36px !important;
+    height: var(--cs-bar-height) !important;
+    min-height: var(--cs-bar-height) !important;
     z-index: 30;
     background: transparent !important;
     border: 0 !important;
@@ -7668,15 +9094,14 @@ html[data-claude-chat-look='true'][data-hermes-theme] {
     content: none;
   }
 }
-/* One 36px header row, the title on it, as Claude has it; the Sessions / Bots
-   tabs keep their square shape, underline and divider. */
+/* One bar-high header row, the title on it, as Claude has it. */
 html[data-claude-chat-look='true'] {
   [data-tree-group='grp-sessions'] {
     [data-zone-tabstrip='grp-sessions'] {
-      height: 36px !important;
-      min-height: 36px !important;
+      height: var(--cs-bar-height) !important;
+      min-height: var(--cs-bar-height) !important;
       box-sizing: border-box !important;
-      padding-block: 4px !important;
+      padding-block: var(--cs-bar-padding-top) var(--cs-bar-padding-bottom) !important;
     }
     [data-zone-tabstrip='grp-sessions']
   > [role='tablist'] {
@@ -7684,8 +9109,8 @@ html[data-claude-chat-look='true'] {
     }
     [data-zone-tabstrip='grp-sessions']
   [role='tab'][data-tree-tab] {
-      height: 28px !important;
-      min-height: 28px !important;
+      height: var(--cs-app-switch-segment-height) !important;
+      min-height: var(--cs-app-switch-segment-height) !important;
     }
     /* The sidebar folds with its toggle, not by minimizing part of it. Restore
        stays for layouts saved while that control still showed. */
@@ -7698,22 +9123,13 @@ html[data-claude-chat-look='true'] {
     [class~='group/section-label'] > span > .dither {
       display: none !important;
     }
+    /* Size and weight come from the sessions-sidebar rule (13px on 20px). */
     [class~='group/section-label'] > span:first-child {
       color: var(--cs-rail-muted) !important;
-      font-family: var(--font-sans, ${SYSTEM_FONT}) !important;
-      font-size: 14px !important;
-      line-height: 21px !important;
-      font-weight: 500 !important;
-      letter-spacing: normal !important;
-      text-transform: none !important;
     }
+    [class~='group/section-label'] > span:first-child,
     [class~='group/section-label'] > span:first-child > span:last-child {
       font-family: var(--font-sans, ${SYSTEM_FONT}) !important;
-      font-size: 14px !important;
-      line-height: 21px !important;
-      font-weight: 500 !important;
-      letter-spacing: normal !important;
-      text-transform: none !important;
     }
   }
   [data-slot='sidebar-menu-button'] {
@@ -7727,7 +9143,7 @@ html[data-claude-chat-look='true'] {
   [data-slot='sidebar'] span[class*='text-[0.8125rem]'] {
     font-family: var(--font-sans, ${SYSTEM_FONT}) !important;
     font-size: 14px !important;
-    line-height: 20px !important;
+    line-height: 21px !important;
     font-weight: 400 !important;
     letter-spacing: normal !important;
     text-transform: none !important;
@@ -7784,20 +9200,7 @@ html[data-claude-chat-look='true'][data-hermes-theme='claude-chat'] [data-slot='
 html[data-claude-chat-look='true'][data-hermes-theme='claude-chat'] [data-slot='sidebar'] .row-hover [role='status'][class*='bg-(--ui-success)'] {
   background: var(--cs-status-ready) !important;
 }
-/* A reply finished in another chat shows a still green dot: not the moving
-   dark one of a running turn, not the grey of a background one. */
 html[data-claude-chat-look='true'] {
-  [data-slot='sidebar'] [role='status'][class~='bg-emerald-500'] {
-    width: 8px !important;
-    min-width: 8px !important;
-    height: 8px !important;
-    flex: 0 0 8px !important;
-    background: var(--cs-good) !important;
-    opacity: 1 !important;
-    box-shadow:
-    0 0 0 2px color-mix(in srgb, var(--cs-good) 14%, transparent),
-    0 0 8px color-mix(in srgb, var(--cs-good) 48%, transparent) !important;
-  }
   /* The history rail at the left edge. Clicks are still Hermes' (they take you
      to the message); only how it looks on hover is new. Sizes are the 2x
      reference's. */
@@ -7918,8 +9321,6 @@ html[data-claude-chat-look='true'] {
     margin-top: 8px;
     color: var(--cs-ink-2);
     font-weight: 400;
-  }
-  [data-claude-history-answer] {
     p {
       margin: 0 0 8px;
     }
@@ -7936,21 +9337,12 @@ html[data-claude-chat-look='true'] {
     transition: none !important;
   }
 }
-/* Claude's transcript scrollbar: thin and always shown, its light border grey
- at 35% (the secondary text is the nearest skin level), with room kept for it
- on both edges so the column stays centred. The scrollers inside the thread
- (a diff, a step's output) inherit it, as in Claude. Keyed on the slot alone:
- a runtime mark on the viewport restyled the whole transcript when it landed. */
+/* The transcript keeps room for its scrollbar on both edges so the column
+ stays centred. Keyed on the slot alone: a runtime mark on the viewport
+ restyled the whole transcript when it landed. */
 html[data-claude-chat-look='true'] {
   [data-slot='aui_thread-viewport'] {
-    scrollbar-width: thin !important;
-    scrollbar-color: color-mix(in srgb, var(--cs-ink-2) 35%, transparent) transparent !important;
     scrollbar-gutter: stable both-edges;
-  }
-  [data-slot='aui_thread-viewport'] {
-    * {
-      scrollbar-width: thin;
-    }
     /* Claude wraps a code block's lines rather than scrolling them sideways. */
     [data-slot='code-card'] :is(pre, code) {
       white-space: pre-wrap !important;
@@ -7959,7 +9351,6 @@ html[data-claude-chat-look='true'] {
   }
   /* Tool activity takes the theme's ink, not a fixed blue. */
   [data-slot='tool-block'] [aria-label='Running'],
-  [data-slot='tool-block'] [aria-label='En cours'],
   [data-slot='tool-block'] span[class*='tabular-nums'] {
     color: var(--cs-ink) !important;
     opacity: 0.70 !important;
@@ -8125,7 +9516,8 @@ html[data-claude-chat-look='true'] {
 }
 /* The loading and timer rows that repeat what is already shown stay hidden,
    except Hermes' own auto-compaction notice: that one is told by its aria-label
-   (Hermes' state; nothing is guessed, polled or redone here). */
+   (Hermes' state; nothing is guessed, polled or redone here). Hermes writes
+   "Summarizing thread" in English in every language, so the match holds. */
 html[data-claude-chat-look='true'] {
   [data-slot='aui_response-loading'][aria-label='Summarizing thread'] {
     width: fit-content !important;
@@ -8142,8 +9534,6 @@ html[data-claude-chat-look='true'] {
     color: color-mix(in srgb, var(--cs-ink) 58%, transparent) !important;
     font-size: 12px !important;
     line-height: 20px !important;
-  }
-  [data-slot='aui_response-loading'][aria-label='Summarizing thread'] {
     .dither {
       width: 12px !important;
       height: 12px !important;
@@ -8226,8 +9616,6 @@ html[data-claude-chat-look='true'] {
     border-radius: 10px !important;
     background: var(--ui-bg-tertiary) !important;
     box-shadow: none !important;
-  }
-  [data-claude-edit-banner='true'] {
     > div:first-child {
       color: color-mix(in srgb, var(--cs-ink) 56%, transparent) !important;
       font-size: 12px !important;
@@ -8260,8 +9648,10 @@ html[data-claude-chat-look='true'] {
     padding: 0 !important;
     font-family: var(--font-sans, ${SYSTEM_FONT}) !important;
     font-weight: 400 !important;
-    scrollbar-width: thin !important;
-    scrollbar-color: color-mix(in srgb, var(--cs-ink) 22%, transparent) transparent !important;
+  }
+  [data-slot='composer-surface'][data-claude-bash-mode='true'] :is([data-slot='composer-rich-input'], textarea) {
+    font-family: var(--font-mono, ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace) !important;
+    font-size: 13px !important;
   }
   [data-slot='composer-fade'] {
     > [data-slot='composer-attachments'] {
@@ -8278,11 +9668,11 @@ html[data-claude-chat-look='true'] {
       align-self: center !important;
     }
   }
-  /* The draft grows to twelve lines, then scrolls (editing a sent prompt is
-     Hermes' editor, unchanged). */
+  /* The draft grows to Claude's 288.64px (about thirteen lines), then scrolls
+     (editing a sent prompt is Hermes' editor, unchanged). */
   [data-slot='composer-surface'] [data-slot='composer-rich-input'] {
     min-height: 50px !important;
-    max-height: 240px !important;
+    max-height: 288.64px !important;
     padding-top: 2px !important;
     color: var(--cs-ink) !important;
   }
@@ -8304,51 +9694,23 @@ html[data-claude-chat-look='true'][data-hermes-theme='claude-chat'][data-hermes-
   }
 }
 html[data-claude-chat-look='true'] {
-  [data-slot='composer-rich-input']::-webkit-scrollbar {
-    width: 8px !important;
-    height: 8px !important;
-    background: transparent !important;
-  }
-  [data-slot='composer-rich-input']::-webkit-scrollbar-track,
-  [data-slot='composer-rich-input']::-webkit-scrollbar-corner {
-    background: transparent !important;
-  }
-  [data-slot='composer-rich-input']::-webkit-scrollbar-thumb {
-    min-height: 28px;
-    border: 2px solid transparent !important;
-    border-radius: 999px !important;
-    background-color: color-mix(in srgb, var(--cs-ink) 22%, transparent) !important;
-    background-image: none !important;
-    background-clip: padding-box !important;
-  }
-  [data-slot='composer-rich-input']::-webkit-scrollbar-thumb:hover {
-    background-color: color-mix(in srgb, var(--cs-ink) 38%, transparent) !important;
-  }
-  [data-slot='composer-rich-input']::-webkit-scrollbar-button {
-    display: none !important;
-  }
   [data-slot='composer-surface'] {
-    button[aria-label='Add context'],
-    button[aria-label='Ajouter du contexte'],
     button[aria-label='Voice dictation'],
-    button[aria-label='Dictée vocale'],
-    button[aria-label='Send'],
-    button[aria-label='Envoyer'] {
+    button[aria-label='Send'] {
       width: 28px !important;
       height: 28px !important;
       min-width: 28px !important;
-      border-radius: 9999px !important;
+      border-radius: 8px !important;
       padding: 0 !important;
     }
-    button[aria-label^='Model ·'],
-    button[aria-label^='Modèle ·'] {
+    button[data-tour='model-pill'] {
       min-height: 28px !important;
-      border-radius: 9999px !important;
+      border-radius: 8px !important;
       padding: 0 8px !important;
       color: color-mix(in srgb, var(--cs-ink) 66%, transparent) !important;
       background: transparent !important;
     }
-    button:is([aria-label^='Model ·'],[aria-label^='Modèle ·'])[data-state='open'] {
+    button[data-tour='model-pill'][data-state='open'] {
       background: var(--cs-pressed) !important;
       color: var(--cs-ink) !important;
     }
@@ -8385,30 +9747,28 @@ html[data-claude-chat-look='true'] {
     }
     /* Only the resting dictate and send glyphs change; the buttons and their
        handlers are Hermes'. Stop and queue, while busy, keep their own icons. */
-    button:is([aria-label='Voice dictation'],[aria-label='Dictée vocale']) > *,
-    button:is([aria-label='Send'],[aria-label='Envoyer']) > * {
+    button[aria-label='Voice dictation'] > *,
+    button[aria-label='Send'] > * {
       display: none !important;
     }
-    button:is([aria-label='Voice dictation'],[aria-label='Dictée vocale'])::before,
-    button:is([aria-label='Send'],[aria-label='Envoyer'])::before {
+    button[aria-label='Voice dictation']::before,
+    button[aria-label='Send']::before {
       content: '';
       display: block;
-      width: 16px;
-      height: 16px;
+      width: 20px;
+      height: 20px;
       background: currentColor;
       mask-repeat: no-repeat;
       mask-position: center;
       mask-size: contain;
     }
-    button:is([aria-label='Voice dictation'],[aria-label='Dictée vocale'])::before {
+    /* 16px, in line with the 13px plus and the 14px wave beside it. */
+    button[aria-label='Voice dictation']::before {
+      width: 16px;
+      height: 16px;
       mask-image: ${MIC_MASK};
     }
-    /* Claude's mic glyph: 15 x 19 device px at 125 %. */
-    button:is([aria-label='Voice dictation'],[aria-label='Dictée vocale'])::before {
-      width: 17px;
-      height: 17px;
-    }
-    button:is([aria-label='Voice dictation'],[aria-label='Dictée vocale']) {
+    button[aria-label='Voice dictation'] {
       color: color-mix(in srgb, var(--cs-ink) 84%, var(--cs-composer-bg)) !important;
     }
     button:is([aria-label='Stop dictation'],[aria-label='Transcribing dictation']) {
@@ -8416,7 +9776,7 @@ html[data-claude-chat-look='true'] {
       height: 28px !important;
       min-width: 28px !important;
       padding: 0 !important;
-      border-radius: 9999px !important;
+      border-radius: 8px !important;
       background: transparent !important;
       color: var(--cs-ink) !important;
       box-shadow: none !important;
@@ -8571,6 +9931,186 @@ html[data-claude-chat-look='true'] {
     }
   }
 }
+/* RTL layout parity, native Hermes accessibility modes, and Claude Desktop 6.28899.6 UI polish. */
+html[data-claude-chat-look='true'] {
+  /* Wide markdown tables scroll horizontally inside the reading column. */
+  .aui-md {
+    table {
+      font-size: calc(13px * var(--chat-text-scale, 1)) !important;
+      line-height: calc(19.5px * var(--chat-text-scale, 1)) !important;
+    }
+    .aui-md-table {
+      max-width: 100% !important;
+      overflow-x: auto !important;
+    }
+  }
+
+  /* History preview scales with --chat-text-scale. */
+  [data-claude-history-preview] {
+    font-size: calc(13px * var(--chat-text-scale, 1));
+    line-height: calc(18px * var(--chat-text-scale, 1));
+  }
+
+  /* Claude AskUserQuestion / clarify-inline, tool-approval-card, error-card, and queued composer cards. */
+  [data-slot='clarify-inline'] {
+    border-radius: 12px !important;
+    border: 0 !important;
+    background: var(--cs-card) !important;
+    box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--cs-ink) 10%, transparent), 0 1px 2px color-mix(in srgb, var(--cs-ink) 5%, transparent) !important;
+    font-family: var(--font-sans, ${SYSTEM_FONT}) !important;
+    [data-choice] {
+      min-height: 40px;
+      border-radius: 8px !important;
+    }
+    [data-choice]:hover {
+      background: var(--cs-hover) !important;
+    }
+  }
+  [data-slot='tool-approval-card'] {
+    border-radius: 12px !important;
+    border: 0 !important;
+    background: var(--cs-card) !important;
+    box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--cs-ink) 10%, transparent), 0 1px 2px color-mix(in srgb, var(--cs-ink) 5%, transparent) !important;
+  }
+  .aui-error-card[data-slot='aui_error-card'] {
+    border-radius: 10px !important;
+    box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--dt-destructive, currentColor) 26%, transparent) !important;
+  }
+  .fc-queued-card {
+    border-radius: 10px !important;
+    border-color: var(--cs-edge-soft) !important;
+    background: var(--cs-card) !important;
+  }
+
+  /* Bots & secondary overlay surfaces aligned to Claude surface/ring geometry. */
+  [data-slot='bots-roster'] button[data-roster-key] {
+    min-height: 32px;
+    border-radius: 8px !important;
+  }
+  [data-room-message='user'] {
+    border-radius: 12px !important;
+    background: var(--cs-bubble) !important;
+    color: var(--cs-ink) !important;
+  }
+  [data-slot='room-composer-surface'] {
+    border-radius: 14px !important;
+    border: 1px solid var(--cs-composer-edge) !important;
+    background: var(--cs-composer-bg) !important;
+  }
+  [data-slot='connector-row-card'] {
+    border-radius: 10px !important;
+    border-color: var(--cs-edge-soft) !important;
+  }
+}
+
+
+
+/* Complete RTL layout overrides (html[dir='rtl']). */
+html[data-claude-chat-look='true'][dir='rtl'] {
+  /* Sidebar fade masks, reorder grip, live status dot, and row alignment in RTL. */
+  [data-slot='sidebar'] {
+    [class~='row-hover'] [data-slot='row-button'] .hover-marquee {
+      -webkit-mask-image: linear-gradient(to left, black calc(100% - 12px), transparent);
+      mask-image: linear-gradient(to left, black calc(100% - 12px), transparent);
+    }
+    [class~='row-hover']:is(:hover, :focus-within) [data-slot='row-button'] .hover-marquee {
+      -webkit-mask-image: linear-gradient(to left, black calc(100% - 36px), transparent calc(100% - 12px));
+      mask-image: linear-gradient(to left, black calc(100% - 36px), transparent calc(100% - 12px));
+    }
+    [class~='row-hover'] [data-reorder-handle] {
+      left: auto;
+      right: -1px;
+    }
+    [class~='row-hover'][data-claude-has~="reorder-live"] [data-reorder-handle] {
+      right: auto;
+      left: 8px;
+    }
+    [class~='row-hover'][data-claude-has~="reorder-live"] [data-slot='row-button'] [data-slot='tooltip-trigger'] {
+      padding-right: 0 !important;
+      padding-left: 16px !important;
+    }
+  }
+  [data-claude-nav-more-button],
+  [data-claude-account-row],
+  [data-claude-account-item],
+  [data-claude-history-preview],
+  .composer-human-message {
+    text-align: start !important;
+  }
+
+  /* Prose lists, blockquotes, code copy button, and user message bubble in RTL. */
+  .aui-md {
+    ul, ol {
+      padding-left: 0 !important;
+      padding-right: 20px !important;
+    }
+    blockquote {
+      padding: 0 8px 0 0 !important;
+      border-left: 0 !important;
+      border-right: 2px solid var(--cs-edge-strong) !important;
+    }
+    [data-slot='code-card'] > button {
+      right: auto !important;
+      left: 7px !important;
+    }
+  }
+  [data-slot='aui_user-message-root'][data-claude-enter] .composer-human-message {
+    transform-origin: left;
+  }
+  [data-slot='aui_user-message-root'] > div > [class*='opacity-0'] {
+    right: auto !important;
+    left: 100% !important;
+    margin-right: 0 !important;
+    margin-left: 4px !important;
+  }
+  [data-slot='aui_user-message-root'] [data-claude-user-expand] {
+    left: auto !important;
+    right: 16px !important;
+  }
+  [data-slot='aui_edit-composer-root'] textarea {
+    padding-right: 0 !important;
+    padding-left: 30px !important;
+  }
+  [data-slot='aui_edit-composer-root'] button[aria-label='Send'] {
+    right: auto !important;
+    left: 8px !important;
+  }
+}
+
+@media (prefers-reduced-transparency: reduce) {
+  html[data-claude-chat-look='true'] {
+    [data-claude-search-scrim],
+    [data-slot='dialog-overlay'] {
+      -webkit-backdrop-filter: none !important;
+      backdrop-filter: none !important;
+    }
+    &[data-hermes-theme^='claude-chat'] {
+      --cs-canvas: var(--theme-background-seed);
+      --ui-chat-surface-background: var(--cs-canvas);
+      --cs-rail: var(--theme-sidebar-seed);
+      --ui-sidebar-surface-background: var(--theme-sidebar-seed);
+      --cs-bubble: var(--cs-bubble-solid);
+    }
+  }
+}
+
+@media (prefers-contrast: more) {
+  html[data-claude-chat-look='true'] {
+    --cs-edge: color-mix(in srgb, var(--cs-ink) 38%, transparent);
+    --cs-edge-soft: color-mix(in srgb, var(--cs-ink) 28%, transparent);
+    --cs-edge-strong: color-mix(in srgb, var(--cs-ink) 55%, transparent);
+    --cs-composer-edge: color-mix(in srgb, var(--cs-ink) 48%, transparent);
+    --cs-menu-edge: color-mix(in srgb, var(--cs-ink) 48%, transparent);
+    button:focus-visible,
+    [role='button']:focus-visible,
+    [role='menuitem']:focus-visible,
+    [role='tab']:focus-visible {
+      outline: 2px solid var(--cs-accent) !important;
+      outline-offset: 2px !important;
+    }
+  }
+}
+
 @media (prefers-reduced-motion: reduce) {
   html[data-claude-chat-look='true'] {
     [data-slot='composer-surface'] {
@@ -8586,24 +10126,26 @@ html[data-claude-chat-look='true'] {
 /* The + menu stays small and Radix places it by the + button; the skin changes
    its density and dress only. */
 html[data-claude-chat-look='true'] {
-  [data-claude-context-menu='true'] {
-    width: 240px !important;
-    max-width: calc(100vw - 24px) !important;
+  :is([data-claude-context-menu='true'], [data-slot='composer-completion-drawer']) {
     max-height: min(40vh, 360px) !important;
-    padding: 4px !important;
+    padding: var(--cs-menu-padding) !important;
     border: 1px solid color-mix(in srgb, var(--cs-ink) 10%, transparent) !important;
-    border-radius: 10px !important;
+    border-radius: var(--cs-menu-radius) !important;
     background: var(--cs-card) !important;
     box-shadow: var(--cs-pop-shadow) !important;
     backdrop-filter: none !important;
     overflow-x: hidden !important;
     overflow-y: auto !important;
   }
-  /* Rows and group labels as Claude's menu: 24px rows of 13/19 primary text
-   with 6px gaps, and sentence-case 12/15 medium labels in the muted grey. */
+  [data-claude-context-menu='true'] {
+    width: 240px !important;
+    max-width: calc(100vw - 24px) !important;
+  }
+  /* Rows and group labels as Claude's menu: 28px rows of 14/20 primary text
+   with 8px gaps, and sentence-case 12/15 medium labels in the muted grey. */
   [data-claude-context-menu='true'] {
     [data-slot='dropdown-menu-label'] {
-      padding: 4px 8px !important;
+      padding: var(--cs-menu-label-padding) !important;
       color: var(--cs-ink-3, var(--ui-text-tertiary)) !important;
       font-family: var(--font-sans, ${SYSTEM_FONT}) !important;
       font-size: 12px !important;
@@ -8613,11 +10155,11 @@ html[data-claude-chat-look='true'] {
       text-transform: none !important;
     }
     [data-slot='dropdown-menu-item'] {
-      height: 32px !important;
-      min-height: 32px !important;
+      height: var(--cs-menu-item-height) !important;
+      min-height: var(--cs-menu-item-height) !important;
       gap: 8px !important;
-      padding: 6px 8px !important;
-      border-radius: 6px !important;
+      padding: var(--cs-menu-item-padding) !important;
+      border-radius: var(--cs-menu-item-radius) !important;
       color: var(--cs-ink) !important;
       font-family: var(--font-sans, ${SYSTEM_FONT}) !important;
       font-size: 14px !important;
@@ -8633,35 +10175,26 @@ html[data-claude-chat-look='true'] {
       color: color-mix(in srgb, var(--cs-ink) 68%, transparent) !important;
     }
     [data-slot='dropdown-menu-separator'] {
-      margin: 4px 8px !important;
+      margin: var(--cs-menu-separator-margin) !important;
       background: var(--cs-menu-separator, color-mix(in srgb, var(--cs-ink) 10%, transparent)) !important;
     }
   }
   /* The slash completion drawer keeps Hermes' native groups, commands, icons and
    text. Claude Skin owns the reference frame (the Attach menu's: Claude's
-   popover hairline, 10px corners and shadow), the row and label type and scrollbar paint. */
+   popover hairline, 14px corners and shadow), the row and label type. */
   [data-slot='composer-completion-drawer'] {
     right: 5px !important;
     left: 5px !important;
     width: auto !important;
     max-width: none !important;
-    max-height: min(40vh, 360px) !important;
-    padding: 4px !important;
-    border: 1px solid color-mix(in srgb, var(--cs-ink) 10%, transparent) !important;
-    border-radius: 10px !important;
-    background: var(--cs-card) !important;
-    box-shadow: var(--cs-pop-shadow) !important;
-    backdrop-filter: none !important;
-    overflow-x: hidden !important;
-    overflow-y: auto !important;
   }
-  /* Its rows are Claude's menu rows (24px, 13/19, 6px corners) and its group
+  /* Its rows are Claude's menu rows (28px, 13/19, 8px corners) and its group
    labels Claude's sentence-case 12px muted headings. */
   [data-slot='composer-completion-drawer'] {
     > button {
-      min-height: 24px !important;
-      padding: 2.5px 8px !important;
-      border-radius: 6px !important;
+      min-height: var(--cs-menu-item-height) !important;
+      padding: var(--cs-menu-item-padding) !important;
+      border-radius: var(--cs-menu-item-radius) !important;
       font-size: 13px !important;
       line-height: 19px !important;
     }
@@ -8669,7 +10202,7 @@ html[data-claude-chat-look='true'] {
       line-height: 19px !important;
     }
     > div:not(:has(button)) {
-      padding: 6px 8px 2px !important;
+      padding: 6px 10px 2px !important;
       font-size: 12px !important;
       font-weight: 400 !important;
       line-height: 17px !important;
@@ -8680,32 +10213,6 @@ html[data-claude-chat-look='true'] {
     > div:not(:has(button))::first-letter {
       text-transform: uppercase;
     }
-  }
-  [data-slot='composer-completion-drawer']::-webkit-scrollbar {
-    width: 8px !important;
-    height: 8px !important;
-    background: transparent !important;
-  }
-  [data-slot='composer-completion-drawer']::-webkit-scrollbar-track {
-    margin-block: 8px !important;
-    background: transparent !important;
-  }
-  [data-slot='composer-completion-drawer']::-webkit-scrollbar-corner {
-    background: transparent !important;
-  }
-  [data-slot='composer-completion-drawer']::-webkit-scrollbar-button {
-    display: none !important;
-  }
-  [data-slot='composer-completion-drawer']::-webkit-scrollbar-thumb {
-    min-height: 24px !important;
-    border: 2px solid transparent !important;
-    border-radius: 999px !important;
-    background: color-mix(in srgb, var(--cs-ink) 22%, transparent) !important;
-    background-clip: padding-box !important;
-  }
-  [data-slot='composer-completion-drawer']::-webkit-scrollbar-thumb:hover {
-    background: color-mix(in srgb, var(--cs-ink) 36%, transparent) !important;
-    background-clip: padding-box !important;
   }
   /* The status card behind the box stays clear of its rounded corners. The dock
      is 10px wider than the box, so a 26px inset on the dock is a 21px step each
@@ -8800,50 +10307,11 @@ html[data-claude-chat-look='true'] {
       backdrop-filter: none !important;
     }
   }
-  [data-slot='status-stack-scroll'] {
-    scrollbar-width: thin !important;
-    scrollbar-color: transparent transparent !important;
-  }
-  [data-slot='status-stack-scroll']:hover {
-    scrollbar-color: color-mix(in srgb, var(--cs-ink) 22%, transparent) transparent !important;
-  }
   [data-slot='composer-status-stack'][data-claude-has-task-section='true'] [data-slot='status-stack-scroll'] {
     display: flex !important;
     min-height: 0 !important;
     flex-direction: column !important;
     overflow: hidden !important;
-  }
-  /* The scroller sits around the rounded card, so on a long task list its opaque
-     gutter would show a square past the top-right corner. It scrolls as before;
-     track and buttons go clear, leaving a quiet thumb. */
-  [data-slot='composer-status-stack'] {
-    scrollbar-width: thin !important;
-    scrollbar-color: transparent transparent !important;
-  }
-  [data-slot='composer-status-stack']::-webkit-scrollbar {
-    width: 8px !important;
-    height: 8px !important;
-    background: transparent !important;
-  }
-  [data-slot='composer-status-stack']::-webkit-scrollbar-track,
-  [data-slot='composer-status-stack']::-webkit-scrollbar-corner {
-    background: transparent !important;
-  }
-  [data-slot='composer-status-stack']::-webkit-scrollbar-button {
-    display: none !important;
-  }
-  [data-slot='composer-status-stack']::-webkit-scrollbar-thumb {
-    min-height: 28px !important;
-    border: 2px solid transparent !important;
-    border-radius: 999px !important;
-    background: transparent !important;
-    background-clip: padding-box !important;
-  }
-  [data-slot='composer-status-stack']:hover {
-    scrollbar-color: color-mix(in srgb, var(--cs-ink) 22%, transparent) transparent !important;
-  }
-  [data-slot='composer-status-stack']:hover::-webkit-scrollbar-thumb {
-    background-color: color-mix(in srgb, var(--cs-ink) 22%, transparent) !important;
   }
   /* The other status groups stay in sight: with a Tasks section the stack itself
      stops scrolling, and the open Tasks body takes the overflow. */
@@ -8866,15 +10334,12 @@ html[data-claude-chat-look='true'] {
     min-height: 0 !important;
     overflow-y: auto !important;
     overscroll-behavior: contain;
-    scrollbar-width: thin !important;
   }
   [data-claude-task-section='true'] {
     display: flex !important;
     min-height: 0 !important;
     flex: 0 100000 auto !important;
     overflow: hidden !important;
-  }
-  [data-claude-task-section='true'] {
     > div {
       display: flex !important;
       width: 100% !important;
@@ -8889,11 +10354,6 @@ html[data-claude-chat-look='true'] {
       flex: 1 1 auto !important;
       overflow-y: auto !important;
       overscroll-behavior: contain;
-      scrollbar-width: thin !important;
-      scrollbar-color: transparent transparent !important;
-    }
-    > div > div:nth-child(2):hover {
-      scrollbar-color: color-mix(in srgb, var(--cs-ink) 22%, transparent) transparent !important;
     }
   }
   [data-claude-status-card='true'],
@@ -8954,19 +10414,24 @@ html[data-claude-chat-look='true'] {
   /* Pane tabs and the browser's bar, shared; the controls and the pages loaded
      are Hermes'. The exact sampled colours are dark Claude's only. */
   & {
-    --cs-browser-bg: var(--ui-editor-surface-background);
     --cs-browser-tab: var(--ui-row-active-background);
     --cs-browser-divider: var(--ui-stroke-tertiary);
   }
   /* Hermes keeps the room for its controls next to the tab strip, in the header
      around it. */
   [data-titlebar-cluster][data-claude-titlebar-aligned] {
-    top: calc(var(--titlebar-controls-top, 5px) + var(--cs-titlebar-offset, 0px)) !important;
+    top: calc(var(--cs-bar-controls-top) + var(--cs-titlebar-offset, 0px)) !important;
+  }
+  /* Plugins' titlebar tools: just left of the right cluster, on its line
+     (installTitlebarAlignment measures both). */
+  [data-claude-titlebar-tools] {
+    right: calc(100vw - var(--cs-right-controls-start, 100vw) + 4px) !important;
+    top: var(--cs-titlebar-tools-top, var(--cs-bar-controls-top)) !important;
   }
   [data-window-top] > [data-panel-header],
   [data-tree-group] > [data-panel-header]:has([data-zone-tabstrip]) {
-    height: 36px !important;
-    min-height: 36px !important;
+    height: var(--cs-bar-height) !important;
+    min-height: var(--cs-bar-height) !important;
   }
   /* One band, even when Hermes would wrap to a second row: the measured gutters
      still hold the buttons' room, and tabs that do not fit scroll as Hermes
@@ -8980,7 +10445,7 @@ html[data-claude-chat-look='true'] {
       -webkit-app-region: drag !important;
     }
     > [data-panel-header] > [data-window-drag-handle] {
-      height: 36px !important;
+      height: var(--cs-bar-height) !important;
     }
     /* A drag area beside the tabs must not reach over them (they are no-drag):
        Hermes' handle stays in the strip's top padding. Pointer events do not stop
@@ -8992,29 +10457,40 @@ html[data-claude-chat-look='true'] {
       pointer-events: none;
     }
   }
+  /* The panels' strips are the panel blue; the conversation's own strip is the chat's background. */
+  [data-tree-group='grp-main'] {
+    --cs-strip-bg: var(--cs-canvas);
+  }
   [data-tree-group]:not([data-tree-group='grp-sessions']) {
     > [data-panel-header]:has([data-zone-tabstrip]) {
-      background: var(--cs-browser-bg) !important;
+      background: var(--cs-strip-bg, var(--cs-card-bg)) !important;
     }
     [data-zone-tabstrip] {
       --pane-tab-active-accent: transparent;
       --pane-tab-active-bg: var(--cs-browser-tab);
-      height: 36px !important;
-      min-height: 36px !important;
+      height: var(--cs-bar-height) !important;
+      min-height: var(--cs-bar-height) !important;
       box-sizing: border-box !important;
-      padding: 4px 8px !important;
-      gap: 4px !important;
+      padding: var(--cs-bar-padding-top) 8px var(--cs-bar-padding-bottom) !important;
+      gap: var(--cs-bar-gap) !important;
       border: 0 !important;
-      background: var(--cs-browser-bg) !important;
+      background: var(--cs-strip-bg, var(--cs-card-bg)) !important;
       box-shadow: none !important;
     }
     [data-zone-tabstrip] > [role='tablist'] {
       align-items: center !important;
-      gap: 4px !important;
+      gap: var(--cs-bar-gap) !important;
+    }
+    [data-zone-tabstrip] > button {
+      flex: none !important;
+      width: var(--cs-bar-button-size) !important;
+      height: var(--cs-bar-button-size) !important;
+      padding: 0 !important;
+      border-radius: var(--cs-bar-button-radius) !important;
     }
     [data-zone-tabstrip] [role='tab']:not([data-claude-terminal-tab]) {
-      --tab-bg: var(--cs-browser-bg);
-      --tab-face: var(--cs-browser-bg);
+      --tab-bg: var(--cs-strip-bg, var(--cs-card-bg));
+      --tab-face: var(--cs-strip-bg, var(--cs-card-bg));
       height: 28px !important;
       min-height: 28px !important;
       border-radius: 10px !important;
@@ -9062,7 +10538,7 @@ html[data-claude-chat-look='true'] {
     }
     [data-zone-tabstrip]
   [data-slot='pane-tab'][data-closeable]:not([data-vertical='true'])
-  > span:last-child:has(> button[aria-label]) {
+  > span:last-child[data-claude-has~="tab-labelled-button"] {
       inset: 4px 4px 4px auto !important;
       align-items: center !important;
     }
@@ -9078,16 +10554,12 @@ html[data-claude-chat-look='true'] {
     }
   }
   aside[data-preview-browser] {
-    background: var(--cs-browser-bg) !important;
-    container-type: inline-size;
-    container-name: claude-browser;
-    --cs-browser-shadow-ink: var(--ui-text-primary);
-    --cs-browser-shadow: 0 1px 2px color-mix(in srgb, var(--cs-browser-shadow-ink) 9%, transparent),
-    0 2px 6px color-mix(in srgb, var(--cs-browser-shadow-ink) 7%, transparent);
+    background: var(--cs-card-bg) !important;
+    /* (Hermes' empty-page layer too: the panel is one blue surface.) */
+    .bg-background {
+      background: var(--cs-card-bg) !important;
+    }
   }
-}
-html[data-claude-chat-look='true'][data-hermes-mode='dark'] aside[data-preview-browser] {
-  --cs-browser-shadow-ink: var(--theme-background-seed, var(--cs-browser-bg));
 }
 /* Claude Code's browser bar: back, forward and reload, the address across
  the card, and the element picker (Hermes' Annotate) after it. Copy URL,
@@ -9111,10 +10583,10 @@ html[data-claude-chat-look='true'] {
     border: 0 !important;
     border-bottom: 1px solid var(--cs-browser-divider) !important;
     border-radius: 0 !important;
-    background: var(--cs-browser-bg) !important;
+    background: var(--cs-card-bg) !important;
     box-shadow: none !important;
   }
-  [data-tree-group] aside[data-preview-browser]:not(#claude-browser) > div:first-child > div[data-claude-has~="child-div-input-slot-input"] button:is([aria-label='Copy URL'], [aria-label='Pop out'], [aria-label='Pop in'], [aria-label='Open in browser'], [aria-label$='preview console'], [aria-label$='preview DevTools'], [aria-label='Close']) {
+  [data-tree-group] aside[data-preview-browser]:not(#claude-browser) > div:first-child > div[data-claude-has~="child-div-input-slot-input"] button:is([aria-label='Copy URL'], [aria-label='Pop out'], [aria-label='Pop in'], [aria-label='Open in browser'], [aria-label='Show preview console'], [aria-label='Hide preview console'], [aria-label='Open preview DevTools'], [aria-label='Hide preview DevTools'], [aria-label='Close']) {
     display: none !important;
   }
   aside[data-preview-browser]:not(#claude-browser) {
@@ -9193,7 +10665,7 @@ html[data-claude-chat-look='true'] {
       color: transparent !important;
     }
     > div:first-child > div[data-claude-has~="child-div-input-slot-input"] > div:has(> input[data-slot='input'][value='about:blank']:not(:focus))::before {
-      content: 'Type a URL';
+      content: var(--cs-text-browser-type-url, 'Type a URL');
       position: absolute;
       left: 9px;
       top: 50%;
@@ -9242,8 +10714,6 @@ html[data-claude-chat-look='true'] {
     box-shadow: 0 6px 20px color-mix(in srgb, black 30%, transparent);
     -webkit-app-region: no-drag;
     white-space: nowrap;
-  }
-  [data-claude-annotate-bar] {
     > button {
       display: inline-flex;
       align-items: center;
@@ -9279,8 +10749,6 @@ html[data-claude-chat-look='true'] {
     display: inline-flex;
     align-items: center;
     gap: 2px;
-  }
-  [data-claude-annotate-split] {
     > span {
       display: inline-flex;
     }
@@ -9338,8 +10806,6 @@ html[data-claude-chat-look='true'] {
     border-radius: 10px;
     background: var(--cs-raised, var(--ui-editor-surface-background));
     box-shadow: 0 6px 20px color-mix(in srgb, black 30%, transparent);
-  }
-  [data-claude-annotate-menu] {
     > button {
       display: flex;
       align-items: center;
@@ -9401,7 +10867,7 @@ html[data-claude-chat-look='true'] {
       text-align: center !important;
     }
     [data-claude-browser-empty] > p::before {
-      content: 'Browse with Hermes';
+      content: var(--cs-text-browser-title, 'Browse with Hermes');
       display: block;
       margin-bottom: 6px;
       color: var(--ui-text-primary);
@@ -9410,7 +10876,7 @@ html[data-claude-chat-look='true'] {
       line-height: 20px;
     }
     [data-claude-browser-empty] > p::after {
-      content: 'Type a URL or ask Hermes to open a site. Hermes can read, click, and type.';
+      content: var(--cs-text-browser-hint, 'Type a URL or ask Hermes to open a site. Hermes can read, click, and type.');
       display: block;
       color: var(--cs-ink-2, var(--ui-text-secondary));
       font-size: 13px;
@@ -9424,7 +10890,7 @@ html[data-claude-chat-look='true'] {
       justify-content: center !important;
       align-items: flex-start !important;
       overflow: auto !important;
-      background: var(--cs-browser-backdrop, var(--cs-browser-bg)) !important;
+      background: var(--cs-card-bg) !important;
     }
     webview {
       flex: 0 0 var(--cs-viewport-width) !important;
@@ -9440,14 +10906,15 @@ html[data-claude-chat-look='true'] {
 html[data-claude-chat-look='true'][data-hermes-theme] {
   [data-tree-group] {
     > [data-panel-header]:has(> [data-claude-browser-strip]:not(#claude-browser)) {
-      height: 32px !important;
-      min-height: 32px !important;
+      height: var(--cs-bar-height) !important;
+      min-height: var(--cs-bar-height) !important;
     }
     [data-zone-tabstrip][data-claude-browser-strip]:not(#claude-browser) {
-      height: 32px !important;
-      min-height: 32px !important;
+      height: var(--cs-bar-height) !important;
+      min-height: var(--cs-bar-height) !important;
       align-items: center !important;
-      padding: 0 8px 0 4px !important;
+      box-sizing: border-box !important;
+      padding: var(--cs-bar-padding-top) 8px var(--cs-bar-padding-bottom) 4px !important;
     }
   }
   [data-claude-browser-strip]:not(#claude-browser) {
@@ -9495,7 +10962,7 @@ html[data-claude-chat-look='true'][data-hermes-theme] {
       font-size: 0 !important;
     }
     [role='tab'][data-claude-blank] span.truncate::after {
-      content: 'New tab';
+      content: var(--cs-text-new-tab, 'New tab');
       font-size: 13px;
     }
     /* Many tabs share the row as Claude's do: each shrinks, its label clipped,
@@ -9503,7 +10970,7 @@ html[data-claude-chat-look='true'][data-hermes-theme] {
      other tab shows its × on hover, the label fading out under it. */
     > [role='tablist'] {
       align-items: center !important;
-      gap: 2px !important;
+      gap: var(--cs-bar-gap) !important;
       overflow: hidden !important;
     }
     [role='tab'][data-tree-tab^='preview-tile:url:'] {
@@ -9523,14 +10990,14 @@ html[data-claude-chat-look='true'][data-hermes-theme] {
     [role='tab'][data-tree-tab^='preview-tile:url:'][aria-selected='true'] .pane-tab-content {
       padding-right: 28px !important;
     }
-    [role='tab'][data-tree-tab^='preview-tile:url:'] > span:has(> button[aria-label='Close']) {
+    [role='tab'][data-tree-tab^='preview-tile:url:'] > span[data-claude-has~="tab-close"] {
       right: 3px !important;
       width: 22px !important;
       justify-content: center !important;
       opacity: 0 !important;
       pointer-events: none !important;
     }
-    [role='tab'][data-tree-tab^='preview-tile:url:']:is([aria-selected='true'], :hover, :focus-within) > span:has(> button[aria-label='Close']) {
+    [role='tab'][data-tree-tab^='preview-tile:url:']:is([aria-selected='true'], :hover, :focus-within) > span[data-claude-has~="tab-close"] {
       opacity: 1 !important;
       pointer-events: auto !important;
     }
@@ -9598,9 +11065,6 @@ html[data-claude-chat-look='true'][data-hermes-theme][data-claude-expanded='brow
   flex: 1 1 0% !important;
   max-width: none !important;
 }
-html[data-claude-chat-look='true'][data-hermes-theme][data-claude-expanded='browser'] [data-claude-pane-tools] {
-  visibility: hidden !important;
-}
 /* The reference's hairlines, drawn without making the resize handles any
    narrower to grab. */
 html[data-claude-chat-look='true'] {
@@ -9642,13 +11106,681 @@ const localStore = {
   keys() { try { return Object.keys(window.localStorage) } catch { return [] } }
 }
 
-// A setting from the plugin's store, or its default when what is stored is
-// not one of its values.
-function readSetting(key, values, fallback) {
+const SKIN_LEGACY_STORAGE_KEYS = [
+  'claude-skin:browser-kept-closed',
+  'claude-skin:files-ignored-on',
+  'claude-chat-look.files-settings',
+  'claude-chat-look.terminal-settings',
+  'claude-chat-look.changes-settings',
+  'claude-chat-look.files.hidden',
+  'claude-chat-look.plugin-panes.off',
+  'claude-chat-look.plugin-pane-icons',
+  'claude-chat-look.pane-sizes',
+  'claude-chat-look.side-width',
+  'claude-chat-look.sidebar.visible',
+  'claude-chat-look.openToolStacks',
+  'claude-chat-look.foldedFileEdits'
+]
+const SKIN_STORAGE_MIGRATION_KEY = 'migrated-local-keys'
+
+function skinStorageName(legacyKey) {
+  for (const prefix of ['claude-chat-look.', 'claude-skin:']) {
+    if (legacyKey.startsWith(prefix)) return legacyKey.slice(prefix.length)
+  }
+  return legacyKey
+}
+
+function skinKeyValueStore() {
+  if (typeof skinStorageReady === 'undefined' || !skinStorageReady) return null
+  if (typeof pluginStorage === 'undefined' || !pluginStorage) return null
+  return pluginStorage
+}
+
+function readSkinStoredText(win, legacyKey) {
+  const store = skinKeyValueStore()
+  if (store) {
+    try {
+      const value = store.get(skinStorageName(legacyKey), null)
+      return typeof value === 'string' ? value : null
+    } catch {
+      return null
+    }
+  }
   try {
-    const value = pluginStorage?.get(key, fallback)
-    return values.includes(value) ? value : fallback
-  } catch { return fallback }
+    return win.localStorage.getItem(legacyKey)
+  } catch {
+    return null
+  }
+}
+
+function writeSkinStoredText(win, legacyKey, text) {
+  const store = skinKeyValueStore()
+  if (store) {
+    try {
+      if (text === null) store.remove(skinStorageName(legacyKey))
+      else store.set(skinStorageName(legacyKey), String(text))
+    } catch {}
+    return
+  }
+  try {
+    if (text === null) win.localStorage.removeItem(legacyKey)
+    else win.localStorage.setItem(legacyKey, String(text))
+  } catch {}
+}
+
+function migrateLegacySkinStorage(storage, legacyStorage) {
+  const usable = storage && typeof storage.get === 'function' && typeof storage.set === 'function' && typeof storage.remove === 'function'
+  if (!usable) return false
+  if (!legacyStorage || typeof legacyStorage.getItem !== 'function') return false
+  let migrated
+  try {
+    migrated = storage.get(SKIN_STORAGE_MIGRATION_KEY, [])
+  } catch {
+    return false
+  }
+  const copiedKeys = new Set(Array.isArray(migrated) ? migrated : [])
+  let copiedNow = false
+  for (const legacyKey of SKIN_LEGACY_STORAGE_KEYS) {
+    if (copiedKeys.has(legacyKey)) continue
+    let legacyValue
+    try {
+      legacyValue = legacyStorage ? legacyStorage.getItem(legacyKey) : null
+    } catch {
+      return false
+    }
+    const name = skinStorageName(legacyKey)
+    try {
+      if (legacyValue !== null && storage.get(name, null) === null) storage.set(name, legacyValue)
+      if (legacyValue !== null && storage.get(name, null) === null) return false
+    } catch {
+      return false
+    }
+    copiedKeys.add(legacyKey)
+    copiedNow = true
+  }
+  if (!copiedNow) return true
+  try {
+    storage.set(SKIN_STORAGE_MIGRATION_KEY, [...copiedKeys])
+  } catch {
+    return false
+  }
+  return true
+}
+
+function skinSettingsChangedEvent() {
+  return 'claude-chat-look:settings-changed'
+}
+
+function announceSkinSettingsChange(key) {
+  const target = globalThis.window
+  if (!target || typeof target.dispatchEvent !== 'function' || typeof target.CustomEvent !== 'function') return
+  target.dispatchEvent(new target.CustomEvent(skinSettingsChangedEvent(), { detail: { key } }))
+}
+
+function hermesLabelTable() {
+  return [
+    { english: 'Close', keys: ['common.close'] },
+    { english: 'Minimize', keys: ['zones.minimize'] },
+    { english: 'Hide', keys: ['preview.hide'] },
+    { english: 'New tab', keys: ['zones.newTab'] },
+    { english: 'New session tab', keys: ['zones.newSessionTab'] },
+    { english: 'New terminal', keys: ['rightSidebar.terminalNew'] },
+    { english: 'Terminals', keys: ['rightSidebar.terminalsAria'] },
+    { english: 'Refresh tree', keys: ['rightSidebar.refreshTree'] },
+    { english: 'Pop in', keys: ['preview.popIn'] },
+    { english: 'Pop out', keys: ['preview.popOut'] },
+    { english: 'Open in browser', keys: ['preview.openInBrowser'] },
+    { english: 'Address', keys: ['preview.web.address'] },
+    { english: 'Copy URL', keys: ['contextMenu.link.copyUrl'] },
+    { english: 'Send', keys: ['composer.send'], withoutTranslator: ['Envoyer'] },
+    { english: 'Stop', keys: ['assistant.thread.stop'] },
+    { english: 'Start voice conversation', keys: ['composer.startVoice'] },
+    { english: 'Voice dictation', keys: ['composer.voiceDictation'], withoutTranslator: ['Dictée vocale'] },
+    { english: 'Stop dictation', keys: ['composer.stopDictation'] },
+    { english: 'Transcribing dictation', keys: ['composer.transcribingDictation'] },
+    { english: 'Voice chat engine', keys: ['composer.voiceEngine'] },
+    { english: 'Search sessions', keys: ['sidebar.searchAria'] },
+    { english: 'Open settings', keys: ['titlebar.openSettings'] },
+    { english: 'Filters', keys: ['sidebar.filter.filters'] },
+    { english: 'Annotate', keys: ['preview.web.annotate'] },
+    { english: 'Show preview console', keys: ['preview.web.showConsole'] },
+    { english: 'Hide preview console', keys: ['preview.web.hideConsole'] },
+    { english: 'Open preview DevTools', keys: ['preview.web.openDevTools'] },
+    { english: 'Hide preview DevTools', keys: ['preview.web.hideDevTools'] },
+    { english: 'Running', keys: ['assistant.tool.statusRunning', 'statusStack.running'] },
+    { english: 'Dismiss', keys: ['statusStack.dismiss'] },
+    // The sidebar's date bucket toggle: sidebar.projects.toggle(bucket, show).
+    { english: 'Show Earlier today sessions', translated: translate => translate('sidebar.projects.toggle', translate('sidebar.dateDivider.today'), true) },
+    { english: 'Hide Earlier today sessions', translated: translate => translate('sidebar.projects.toggle', translate('sidebar.dateDivider.today'), false) }
+  ]
+}
+
+function hermesTranslator() {
+  if (typeof hermesSdk === 'undefined' || !hermesSdk) return null
+  const translate = hermesSdk.translateNow
+  return typeof translate === 'function' ? translate : null
+}
+
+function translatedHermesLabel(translate, key, ...args) {
+  try {
+    const label = translate(key, ...args)
+    return typeof label === 'string' && label && label !== key ? label : null
+  } catch {
+    return null
+  }
+}
+
+// The language the skin speaks: Hermes' own (<html lang>), one of the nine it
+// ships, English for anything else.
+function skinLocale() {
+  const lang = String(globalThis.document?.documentElement?.lang || '').toLowerCase()
+  if (/^zh-(hant|tw|hk|mo)/.test(lang)) return 'zh-hant'
+  const base = lang.split('-')[0]
+  return ['zh', 'ja', 'ar', 'ru', 'fr', 'de', 'es'].includes(base) ? base : 'en'
+}
+
+// The same language as Intl takes it; English keeps the en-US formatting.
+function skinIntlLocale() {
+  const locale = skinLocale()
+  if (locale !== 'en') return locale === 'zh-hant' ? 'zh-Hant' : locale
+  const raw = (globalThis.document?.documentElement?.lang || '').trim().replace(/_/g, '-')
+  if (raw && !/^en(?:$|-)/i.test(raw)) {
+    try {
+      const matched = Intl.DateTimeFormat.supportedLocalesOf([raw])[0]
+      if (matched) return matched
+    } catch {}
+  }
+  return 'en-US'
+}
+
+// The skin's own words, one line per text: 'en|zh|zh-hant|ja|ar|ru|fr|de|es'.
+// A leading '@hermes.key|' prefers Hermes' translation of that key; the
+// English after it is the fallback (and what English always shows). {0} is
+// the first argument. Settings and menu rows are keyed by their English label,
+// so a label without an entry simply stays English.
+function skinTextTable() {
+  return skinTextTable.cache ??= {
+    'nav-new': 'New|新建|新增|新規|جديد|Новый|Nouveau|Neu|Nuevo',
+    'nav-scheduled': 'Scheduled|定时任务|排程|スケジュール|المجدولة|Запланированные|Planifiées|Geplant|Programadas',
+    'today': '@modelPicker.today|Today|今天|今天|今日|اليوم|Сегодня|Aujourd’hui|Heute|Hoy',
+    'files': '@sidebar.files|Files|文件|檔案|ファイル|الملفات|Файлы|Fichiers|Dateien|Archivos',
+    'not-applied': 'Not applied|未应用|未套用|未適用|لم يُطبَّق|Не применено|Non appliqué|Nicht angewendet|No aplicado',
+    'approval-question': 'Allow Hermes to run this command?|允许 Hermes 运行此命令？|允許 Hermes 執行此命令？|Hermes にこのコマンドの実行を許可しますか？|هل تسمح لـ Hermes بتشغيل هذا الأمر؟|Разрешить Hermes выполнить эту команду?|Autoriser Hermes à exécuter cette commande ?|Hermes erlauben, diesen Befehl auszuführen?|¿Permitir que Hermes ejecute este comando?',
+    'approval-deny': '@assistant.approval.deny|Deny|拒绝|拒絕|拒否|رفض|Отклонить|Refuser|Ablehnen|Denegar',
+    'approval-allow-once': 'Allow once|允许一次|允許一次|今回のみ許可|السماح مرة واحدة|Разрешить один раз|Autoriser une fois|Einmal erlauben|Permitir una vez',
+    'browser-type-url': 'Type a URL|输入网址|輸入網址|URL を入力|اكتب عنوان URL|Введите URL|Saisissez une URL|URL eingeben|Escribe una URL',
+    'browser-title': 'Browse with Hermes|使用 Hermes 浏览|使用 Hermes 瀏覽|Hermes でブラウズ|تصفّح مع Hermes|Просмотр с Hermes|Naviguer avec Hermes|Mit Hermes surfen|Navega con Hermes',
+    'browser-hint': 'Type a URL or ask Hermes to open a site. Hermes can read, click, and type.|输入网址，或让 Hermes 打开一个网站。Hermes 可以阅读、点击和输入。|輸入網址，或請 Hermes 開啟網站。Hermes 可以閱讀、點擊和輸入。|URL を入力するか、Hermes にサイトを開くよう頼んでください。Hermes は読み取り、クリック、入力ができます。|اكتب عنوان URL أو اطلب من Hermes فتح موقع. يمكن لـ Hermes القراءة والنقر والكتابة.|Введите URL или попросите Hermes открыть сайт. Hermes умеет читать, нажимать и вводить текст.|Saisissez une URL ou demandez à Hermes d’ouvrir un site. Hermes peut lire, cliquer et saisir du texte.|Geben Sie eine URL ein oder bitten Sie Hermes, eine Website zu öffnen. Hermes kann lesen, klicken und tippen.|Escribe una URL o pide a Hermes que abra un sitio. Hermes puede leer, hacer clic y escribir.',
+    'new-tab': '@zones.newTab|New tab|新标签页|新增分頁|新しいタブ|علامة تبويب جديدة|Новая вкладка|Nouvel onglet|Neuer Tab|Nueva pestaña',
+    'composer-commands': 'Type / for commands|输入 / 使用命令|輸入 / 使用命令|/ でコマンド|اكتب / للأوامر|Введите / для команд|Tapez / pour les commandes|/ für Befehle eingeben|Escribe / para ver comandos',
+    'composer-task': 'Describe a task or ask a question|描述任务或提出问题|描述任務或提出問題|タスクを説明するか、質問してください|صف مهمة أو اطرح سؤالًا|Опишите задачу или задайте вопрос|Décrivez une tâche ou posez une question|Beschreiben Sie eine Aufgabe oder stellen Sie eine Frage|Describe una tarea o haz una pregunta',
+    'effort-minimal': '@shell.modelOptions.minimal|Minimal|最低|最低|最小|أدنى|Минимальное|Minimal|Minimal|Mínimo',
+    'effort-medium': '@shell.modelOptions.medium|Medium|中|中|中|متوسط|Среднее|Moyen|Mittel|Medio',
+    'effort-xhigh': '@shell.modelOptions.xhigh|Extra High|超高|超高|最高|عالٍ جدًا|Очень высокое|Très élevé|Sehr hoch|Muy alto',
+    'think-0': 'Thinking…|思考中…|思考中…|考え中…|يفكر…|Думает…|Réflexion…|Denkt nach…|Pensando…',
+    'think-15': 'Still thinking…|仍在思考…|仍在思考…|まだ考え中…|لا يزال يفكر…|Всё ещё думает…|Réflexion en cours…|Denkt noch nach…|Sigue pensando…',
+    'think-30': 'Thinking more…|继续思考…|繼續思考…|さらに考え中…|يفكر أكثر…|Думает дальше…|Réflexion approfondie…|Denkt weiter nach…|Pensando más…',
+    'think-45': 'Thinking some more…|再想一会儿…|再想一下…|もう少し考え中…|يفكر أكثر قليلًا…|Думает ещё немного…|Encore un peu de réflexion…|Denkt noch etwas nach…|Pensando un poco más…',
+    'think-60': 'Almost done thinking…|快想好了…|快想好了…|もうすぐ考え終わります…|أوشك على الانتهاء من التفكير…|Почти додумал…|Réflexion presque terminée…|Fast fertig mit Nachdenken…|Casi termina de pensar…',
+    'think-done': 'Thought for {0}|已思考 {0}|已思考 {0}|{0} 考えました|فكّر لمدة {0}|Думал {0}|A réfléchi pendant {0}|{0} nachgedacht|Pensó durante {0}',
+    'voice-dictation': '@composer.voiceDictation|Voice dictation',
+    'voice-stop-dictation': '@composer.stopDictation|Stop dictation',
+    'voice-start': '@composer.startVoice|Start voice conversation',
+    'voice-engine': '@composer.voiceEngine|Voice chat engine',
+    'voice-dictation-hint': 'Click to dictate into your message|点击以语音输入消息|點擊以語音輸入訊息|クリックしてメッセージを音声入力|انقر لإملاء رسالتك|Нажмите, чтобы надиктовать сообщение|Cliquez pour dicter votre message|Klicken, um Ihre Nachricht zu diktieren|Haz clic para dictar tu mensaje',
+    'voice-stop-hint': 'Click to stop and transcribe|点击以停止并转写|點擊以停止並轉錄|クリックして停止し文字起こし|انقر للإيقاف والتفريغ النصي|Нажмите, чтобы остановить и расшифровать|Cliquez pour arrêter et transcrire|Klicken, um zu stoppen und zu transkribieren|Haz clic para detener y transcribir',
+    'voice-engine-hint': 'Choose how voice conversations run|选择语音对话的运行方式|選擇語音對話的執行方式|音声会話の実行方法を選択|اختر طريقة تشغيل المحادثات الصوتية|Выберите, как работают голосовые разговоры|Choisissez le fonctionnement des conversations vocales|Wählen Sie, wie Sprachgespräche laufen|Elige cómo funcionan las conversaciones de voz',
+    'voice-talk-engine': 'Talk with Hermes · {0}|与 Hermes 对话 · {0}|與 Hermes 對話 · {0}|Hermes と話す · {0}|تحدّث مع Hermes · {0}|Говорить с Hermes · {0}|Parler avec Hermes · {0}|Mit Hermes sprechen · {0}|Habla con Hermes · {0}',
+    'voice-talk': 'Talk with Hermes out loud|与 Hermes 语音对话|與 Hermes 語音對話|Hermes と声で話す|تحدّث مع Hermes بصوت عالٍ|Говорить с Hermes вслух|Parler à Hermes à voix haute|Laut mit Hermes sprechen|Habla con Hermes en voz alta',
+    'context-window': 'Context window|上下文窗口|上下文視窗|コンテキストウィンドウ|نافذة السياق|Контекстное окно|Fenêtre de contexte|Kontextfenster|Ventana de contexto',
+    'context-used': '{0}% used|已使用 {0}%|已使用 {0}%|{0}% 使用済み|تم استخدام {0}%|Использовано {0}%|{0} % utilisé|{0} % belegt|{0} % usado',
+    'context-none': 'No context used yet in this session.|本会话尚未使用上下文。|本工作階段尚未使用上下文。|このセッションではまだコンテキストを使用していません。|لم يُستخدم أي سياق في هذه الجلسة بعد.|В этом сеансе контекст ещё не использовался.|Aucun contexte utilisé dans cette session pour l’instant.|In dieser Session wurde noch kein Kontext verwendet.|Aún no se ha usado contexto en esta sesión.',
+    'context-label': 'Context {0}%|上下文 {0}%|上下文 {0}%|コンテキスト {0}%|السياق {0}%|Контекст {0}%|Contexte {0} %|Kontext {0} %|Contexto {0} %',
+    'details-this-computer': 'This computer|这台电脑|這台電腦|このコンピューター|هذا الكمبيوتر|Этот компьютер|Cet ordinateur|Dieser Computer|Este equipo',
+    'details-environment': 'Environment|环境|環境|環境|البيئة|Окружение|Environnement|Umgebung|Entorno',
+    'details-context': 'Context|上下文|上下文|コンテキスト|السياق|Контекст|Contexte|Kontext|Contexto',
+    'details-compressions': 'Compressions: {0}|压缩次数：{0}|壓縮次數：{0}|圧縮: {0}|مرات الضغط: {0}|Сжатий: {0}|Compressions : {0}|Komprimierungen: {0}|Compresiones: {0}',
+    'details-sign-in': 'Sign in|登录|登入|サインイン|تسجيل الدخول|Войти|Se connecter|Anmelden|Iniciar sesión',
+    'details-failed': 'Failed|失败|失敗|失敗|فشل|Ошибка|Échec|Fehlgeschlagen|Error',
+    'details-connecting': 'Connecting…|正在连接…|正在連線…|接続中…|جارٍ الاتصال…|Подключение…|Connexion…|Verbinden…|Conectando…',
+    'details-show-more': 'Show more|显示更多|顯示更多|さらに表示|عرض المزيد|Показать больше|Afficher plus|Mehr anzeigen|Mostrar más',
+    'details-show-less': 'Show less|收起|收合|表示を減らす|عرض أقل|Показать меньше|Afficher moins|Weniger anzeigen|Mostrar menos',
+    'details-connectors': 'Connectors|连接器|連接器|コネクタ|الموصلات|Коннекторы|Connecteurs|Konnektoren|Conectores',
+    'details-changes': 'Changes|更改|變更|変更|التغييرات|Изменения|Modifications|Änderungen|Cambios',
+    'details-task': 'Background task|后台任务|背景工作|バックグラウンドタスク|مهمة في الخلفية|Фоновая задача|Tâche en arrière-plan|Hintergrundaufgabe|Tarea en segundo plano',
+    'details-tasks': 'Background tasks|后台任务|背景工作|バックグラウンドタスク|مهام في الخلفية|Фоновые задачи|Tâches en arrière-plan|Hintergrundaufgaben|Tareas en segundo plano',
+    'details-failed-count': '{0} failed|{0} 个失败|{0} 個失敗|{0} 件失敗|فشل {0}|Ошибок: {0}|{0} en échec|{0} fehlgeschlagen|{0} con errores',
+    'lines': '{0} lines|{0} 行|{0} 行|{0} 行|{0} سطر|Строк: {0}|{0} lignes|{0} Zeilen|{0} líneas',
+    'close': '@common.close|Close|关闭|關閉|閉じる|إغلاق|Закрыть|Fermer|Schließen|Cerrar',
+    'more': 'More|更多|更多|その他|المزيد|Ещё|Plus|Mehr|Más',
+    'edit-sidebar': 'Edit sidebar|编辑侧边栏|編輯側邊欄|サイドバーを編集|تعديل الشريط الجانبي|Изменить боковую панель|Modifier la barre latérale|Seitenleiste bearbeiten|Editar barra lateral',
+    'edit-sidebar-note': 'Choose which items appear in your sidebar.|选择要在侧边栏中显示的项目。|選擇要在側邊欄中顯示的項目。|サイドバーに表示する項目を選択してください。|اختر العناصر التي تظهر في الشريط الجانبي.|Выберите, какие пункты показывать на боковой панели.|Choisissez les éléments affichés dans votre barre latérale.|Wählen Sie, welche Einträge in Ihrer Seitenleiste erscheinen.|Elige qué elementos aparecen en tu barra lateral.',
+    'done': 'Done|完成|完成|完了|تم|Готово|Terminé|Fertig|Listo',
+    'search': 'Search|搜索|搜尋|検索|بحث|Поиск|Rechercher|Suchen|Buscar',
+    'navigate': 'Navigate|导航|瀏覽|移動|تنقل|Навигация|Naviguer|Navigieren|Navegar',
+    'open': 'Open|打开|開啟|開く|فتح|Открыть|Ouvrir|Öffnen|Abrir',
+    'more-options': 'More options|更多选项|更多選項|その他のオプション|خيارات إضافية|Другие параметры|Plus d’options|Weitere Optionen|Más opciones',
+    'more-options-for': 'More options for {0}|“{0}”的更多选项|「{0}」的更多選項|{0} のその他のオプション|خيارات إضافية لـ {0}|Другие параметры для «{0}»|Plus d’options pour {0}|Weitere Optionen für {0}|Más opciones para {0}',
+    'rename-session': '{0}, rename session|{0}，重命名会话|{0}，重新命名工作階段|{0}、セッション名を変更|{0}، إعادة تسمية الجلسة|{0}, переименовать сеанс|{0}, renommer la session|{0}, Session umbenennen|{0}, cambiar nombre de la sesión',
+    'settings': '@commandCenter.nav.settings.title|Settings|设置|設定|設定|الإعدادات|Настройки|Paramètres|Einstellungen|Configuración',
+    'command-center': '@commandCenter.commandCenter|Command Center',
+    'manage-gateways': '@profiles.connectGateway|Manage gateways…',
+    'profiles': '@profiles.title|Profiles',
+    'gateway-local': 'Local|本地|本機|ローカル|محلي|Локальный|Local|Lokal|Local',
+    'gateway-remote': 'Remote|远程|遠端|リモート|بعيد|Удалённый|Distant|Remote|Remoto',
+    'gateway-cloud': 'Cloud|云端|雲端|クラウド|سحابي|Облако|Cloud|Cloud|Nube',
+    'account-settings': 'Account and settings|账户和设置|帳戶與設定|アカウントと設定|الحساب والإعدادات|Аккаунт и настройки|Compte et paramètres|Konto und Einstellungen|Cuenta y configuración',
+    'pane-terminal': '@sidebar.terminal|Terminal|终端|終端機|ターミナル|الطرفية|Терминал|Terminal|Terminal|Terminal',
+    'pane-browser': 'Browser|浏览器|瀏覽器|ブラウザー|المتصفح|Браузер|Navigateur|Browser|Navegador',
+    'pane-sidechat': 'Side chat|侧边聊天|側邊聊天|サイドチャット|دردشة جانبية|Боковой чат|Discussion latérale|Seitenchat|Chat lateral',
+    'nav-cron': '@sidebar.nav.cron|Scheduled jobs',
+    'view-options': 'View options|视图选项|檢視選項|表示オプション|خيارات العرض|Параметры вида|Options d’affichage|Ansichtsoptionen|Opciones de vista',
+    'hide-right-sidebar': 'Hide right sidebar|隐藏右侧边栏|隱藏右側邊欄|右サイドバーを非表示|إخفاء الشريط الجانبي الأيمن|Скрыть правую панель|Masquer la barre latérale droite|Rechte Seitenleiste ausblenden|Ocultar barra lateral derecha',
+    'show-right-sidebar': 'Show right sidebar|显示右侧边栏|顯示右側邊欄|右サイドバーを表示|إظهار الشريط الجانبي الأيمن|Показать правую панель|Afficher la barre latérale droite|Rechte Seitenleiste einblenden|Mostrar barra lateral derecha',
+    'close-named': 'Close {0}|关闭{0}|關閉{0}|{0} を閉じる|إغلاق {0}|Закрыть: {0}|Fermer {0}|{0} schließen|Cerrar {0}',
+    'side-panel': 'Side panel|侧边面板|側邊面板|サイドパネル|اللوحة الجانبية|Боковая панель|Panneau latéral|Seitenbereich|Panel lateral',
+    'open-tabs': 'Open tabs|打开的标签页|已開啟的分頁|開いているタブ|علامات التبويب المفتوحة|Открытые вкладки|Onglets ouverts|Geöffnete Tabs|Pestañas abiertas',
+    'add-panel': 'Add a panel|添加面板|新增面板|パネルを追加|إضافة لوحة|Добавить панель|Ajouter un panneau|Bereich hinzufügen|Añadir un panel',
+    'your-name': 'Your name|你的名字|你的名字|あなたの名前|اسمك|Ваше имя|Votre nom|Ihr Name|Tu nombre',
+    'your-name-hint': 'The greeting on a new conversation uses it. It stays on this computer.|新对话的问候语会用到它。它只保存在这台电脑上。|新對話的問候語會用到它。它只保存在這台電腦上。|新しい会話のあいさつに使われます。このコンピューターにのみ保存されます。|تستخدمه التحية في المحادثة الجديدة. ويبقى على هذا الكمبيوتر.|Используется в приветствии нового разговора. Хранится только на этом компьютере.|Le message d’accueil d’une nouvelle conversation l’utilise. Il reste sur cet ordinateur.|Die Begrüßung in einer neuen Unterhaltung verwendet ihn. Er bleibt auf diesem Computer.|El saludo de una conversación nueva lo usa. Se queda en este equipo.',
+    'name': 'Name|名字|名字|名前|الاسم|Имя|Nom|Name|Nombre',
+    'clear': 'Clear|清除|清除|クリア|مسح|Очистить|Effacer|Löschen|Borrar',
+    'save': 'Save|保存|儲存|保存|حفظ|Сохранить|Enregistrer|Speichern|Guardar',
+    // Goes before the name in a greeting ("Good morning, Sam").
+    'name-separator': ', |，|，|、|، |, |, |, |, ',
+    'greet-plain-0': 'What’s up next{0}?|接下来做什么{0}？|接下來做什麼{0}？|次は何をしましょう{0}？|ما التالي{0}؟|Что дальше{0}?|Quelle est la suite{0} ?|Was steht als Nächstes an{0}?|¿Qué sigue{0}?',
+    'greet-plain-1': 'Where should we start{0}?|我们从哪里开始{0}？|我們從哪裡開始{0}？|どこから始めましょう{0}？|من أين نبدأ{0}؟|С чего начнём{0}?|Par où commencer{0} ?|Womit fangen wir an{0}?|¿Por dónde empezamos{0}?',
+    'greet-plain-2': 'What are we building{0}?|我们要构建什么{0}？|我們要打造什麼{0}？|何を作りましょう{0}？|ماذا سنبني{0}؟|Что будем создавать{0}?|Que construisons-nous{0} ?|Was bauen wir{0}?|¿Qué vamos a construir{0}?',
+    'greet-plain-3': 'How can I help{0}?|有什么可以帮你{0}？|有什麼可以幫你{0}？|何をお手伝いしましょう{0}？|كيف يمكنني المساعدة{0}؟|Чем помочь{0}?|Comment puis-je aider{0} ?|Wie kann ich helfen{0}?|¿En qué puedo ayudar{0}?',
+    'greet-plain-4': 'Ready when you are{0}|随时准备好了{0}|隨時準備好了{0}|いつでもどうぞ{0}|جاهز متى شئت{0}|Готов, когда будете готовы{0}|Prêt quand vous l’êtes{0}|Bereit, wenn Sie es sind{0}|Listo cuando quieras{0}',
+    'greet-morning-0': 'Good morning{0}|早上好{0}|早安{0}|おはようございます{0}|صباح الخير{0}|Доброе утро{0}|Bonjour{0}|Guten Morgen{0}|Buenos días{0}',
+    'greet-morning-1': 'Morning{0}. Coffee and a plan?|早{0}。来杯咖啡，定个计划？|早{0}。來杯咖啡，訂個計畫？|おはよう{0}。コーヒーと計画はいかが？|صباح الخير{0}. قهوة وخطة؟|Утро{0}. Кофе и план?|Bonjour{0}. Un café et un plan ?|Morgen{0}. Kaffee und ein Plan?|Buen día{0}. ¿Café y un plan?',
+    'greet-afternoon-0': 'Good afternoon{0}|下午好{0}|午安{0}|こんにちは{0}|مساء الخير{0}|Добрый день{0}|Bon après-midi{0}|Guten Tag{0}|Buenas tardes{0}',
+    'greet-afternoon-1': 'Afternoon{0}. What’s on the list?|下午好{0}。清单上有什么？|午安{0}。清單上有什麼？|こんにちは{0}。今日のリストは？|مساء الخير{0}. ما الذي على القائمة؟|Добрый день{0}. Что в списке?|Bon après-midi{0}. Qu’y a-t-il sur la liste ?|Hallo{0}. Was steht auf der Liste?|Buenas tardes{0}. ¿Qué hay en la lista?',
+    'greet-evening-0': 'Good evening{0}|晚上好{0}|晚上好{0}|こんばんは{0}|مساء الخير{0}|Добрый вечер{0}|Bonsoir{0}|Guten Abend{0}|Buenas noches{0}',
+    'greet-evening-1': 'Evening session{0}?|晚间工作时间{0}？|晚間工作時間{0}？|夜の作業ですか{0}？|جلسة مسائية{0}؟|Вечерняя сессия{0}?|Session du soir{0} ?|Abendschicht{0}?|¿Sesión nocturna{0}?',
+    'greet-night-0': 'Up late{0}?|熬夜了{0}？|熬夜了{0}？|夜更かしですか{0}？|سهران{0}؟|Не спится{0}?|Encore debout{0} ?|Noch wach{0}?|¿Despierto hasta tarde{0}?',
+    'greet-night-1': 'Burning the midnight oil{0}?|挑灯夜战{0}？|挑燈夜戰{0}？|深夜作業ですか{0}？|تعمل حتى منتصف الليل{0}؟|Работаете допоздна{0}?|On travaille tard{0} ?|Nachtschicht{0}?|¿Trabajando hasta medianoche{0}?',
+    'greet-spring-0': 'Fresh start{0}?|新的开始{0}？|新的開始{0}？|新しいスタートですか{0}？|بداية جديدة{0}؟|Новое начало{0}?|Un nouveau départ{0} ?|Neuanfang{0}?|¿Un nuevo comienzo{0}?',
+    'greet-spring-1': 'Something new to grow{0}?|有什么新东西要培育{0}？|有什麼新東西要培育{0}？|何か新しく育てますか{0}？|شيء جديد لننمّيه{0}؟|Вырастим что-то новое{0}?|Quelque chose de nouveau à faire pousser{0} ?|Etwas Neues zum Wachsen{0}?|¿Algo nuevo que cultivar{0}?',
+    'greet-summer-0': 'Sunny day for shipping{0}?|阳光正好，适合发布{0}？|陽光正好，適合發布{0}？|リリース日和ですね{0}？|يوم مشمس للإطلاق{0}؟|Солнечный день для релиза{0}?|Une belle journée pour livrer{0} ?|Sonniger Tag zum Ausliefern{0}?|¿Día soleado para lanzar{0}?',
+    'greet-summer-1': 'What’s cooking this summer{0}?|这个夏天在忙什么{0}？|這個夏天在忙什麼{0}？|この夏は何を作りますか{0}？|ما الذي تحضّره هذا الصيف{0}؟|Что готовим этим летом{0}?|Qu’est-ce qui mijote cet été{0} ?|Was brutzelt diesen Sommer{0}?|¿Qué se cocina este verano{0}?',
+    'greet-autumn-0': 'Cozy coding weather{0}|适合写代码的惬意天气{0}|適合寫程式的愜意天氣{0}|コーディング日和ですね{0}|طقس مريح للبرمجة{0}|Уютная погода для кода{0}|Un temps idéal pour coder{0}|Gemütliches Coding-Wetter{0}|Clima perfecto para programar{0}',
+    'greet-autumn-1': 'What shall we harvest today{0}?|今天收获点什么{0}？|今天收穫點什麼{0}？|今日は何を収穫しましょう{0}？|ماذا سنحصد اليوم{0}؟|Что пожнём сегодня{0}?|Que récoltons-nous aujourd’hui{0} ?|Was ernten wir heute{0}?|¿Qué cosechamos hoy{0}?',
+    'greet-winter-0': 'Warm up with a task{0}?|用一个任务暖暖身{0}？|用一個任務暖暖身{0}？|タスクで温まりましょうか{0}？|نتدفأ بمهمة{0}؟|Согреемся задачей{0}?|On se réchauffe avec une tâche{0} ?|Mit einer Aufgabe aufwärmen{0}?|¿Entramos en calor con una tarea{0}?',
+    'greet-winter-1': 'Snowed in with a project{0}?|被雪困住，正好做项目{0}？|被雪困住，正好做專案{0}？|雪ごもりでプロジェクトですか{0}？|محاصر بالثلج مع مشروع{0}؟|Занесло снегом вместе с проектом{0}?|Coincé par la neige avec un projet{0} ?|Eingeschneit mit einem Projekt{0}?|¿Atrapado por la nieve con un proyecto{0}?',
+    'greet-halloween-0': 'Something spooky to build{0}?|来做点吓人的东西{0}？|來做點嚇人的東西{0}？|何か不気味なものを作りますか{0}？|شيء مخيف لنبنيه{0}؟|Соберём что-нибудь жуткое{0}?|Quelque chose d’effrayant à construire{0} ?|Etwas Gruseliges bauen{0}?|¿Algo terrorífico que construir{0}?',
+    'greet-halloween-1': 'Trick or treat{0}?|不给糖就捣蛋{0}？|不給糖就搗蛋{0}？|トリック・オア・トリート{0}？|خدعة أم حلوى{0}؟|Сладость или гадость{0}?|Un bonbon ou un sort{0} ?|Süßes oder Saures{0}?|¿Truco o trato{0}?',
+    'greet-christmas-0': 'Happy holidays{0}|节日快乐{0}|節日快樂{0}|良い休暇を{0}|عطلة سعيدة{0}|С праздниками{0}|Joyeuses fêtes{0}|Frohe Feiertage{0}|Felices fiestas{0}',
+    'greet-christmas-1': 'What’s on the wish list{0}?|愿望清单上有什么{0}？|願望清單上有什麼{0}？|ウィッシュリストには何がありますか{0}？|ما الذي على قائمة الأمنيات{0}؟|Что в списке желаний{0}?|Qu’y a-t-il sur la liste de souhaits{0} ?|Was steht auf der Wunschliste{0}?|¿Qué hay en la lista de deseos{0}?',
+    'greet-newyear-0': 'One more before midnight{0}?|午夜前再来一个{0}？|午夜前再來一個{0}？|年越し前にもう一つ{0}？|واحدة أخرى قبل منتصف الليل{0}؟|Ещё одну до полуночи{0}?|Encore une avant minuit{0} ?|Noch eins vor Mitternacht{0}?|¿Una más antes de medianoche{0}?',
+    'greet-newyear-1': 'Happy New Year{0}! What’s first?|新年快乐{0}！先做什么？|新年快樂{0}！先做什麼？|あけましておめでとうございます{0}！まず何から？|سنة جديدة سعيدة{0}! بماذا نبدأ؟|С Новым годом{0}! С чего начнём?|Bonne année{0} ! Par quoi commencer ?|Frohes neues Jahr{0}! Was zuerst?|¡Feliz Año Nuevo{0}! ¿Qué va primero?',
+    'Composer width': 'Composer width|输入框宽度|輸入框寬度|入力欄の幅|عرض مربع الكتابة|Ширина поля ввода|Largeur du champ de saisie|Breite des Eingabefelds|Ancho del cuadro de texto',
+    'Pinned user messages': 'Pinned user messages|固定用户消息|固定使用者訊息|ユーザーメッセージを固定|تثبيت رسائل المستخدم|Закреплённые сообщения пользователя|Messages utilisateur épinglés|Angeheftete Benutzernachrichten|Mensajes de usuario fijados',
+    'Clean transcript': 'Clean transcript|简洁对话记录|簡潔對話記錄|すっきりしたトランスクリプト|نص محادثة مرتّب|Чистая расшифровка|Transcription épurée|Aufgeräumtes Protokoll|Transcripción limpia',
+    'ASCII backdrop': 'ASCII backdrop|ASCII 背景|ASCII 背景|ASCII 背景|خلفية ASCII|ASCII-фон|Arrière-plan ASCII|ASCII-Hintergrund|Fondo ASCII',
+    'Not set': 'Not set|未设置|未設定|未設定|غير محدد|Не задано|Non défini|Nicht festgelegt|Sin definir',
+    'Change…': 'Change…|更改…|變更…|変更…|تغيير…|Изменить…|Modifier…|Ändern…|Cambiar…',
+    'On': 'On|开|開|オン|تشغيل|Вкл.|Activé|An|Activado',
+    'Off': 'Off|关|關|オフ|إيقاف|Выкл.|Désactivé|Aus|Desactivado',
+    'Automatic': 'Automatic|自动|自動|自動|تلقائي|Автоматически|Automatique|Automatisch|Automático',
+    'Left': 'Left|左|左|左|يسار|Слева|Gauche|Links|Izquierda',
+    'Right': 'Right|右|右|右|يمين|Справа|Droite|Rechts|Derecha',
+    'File tree position': 'File tree position|文件树位置|檔案樹位置|ファイルツリーの位置|موضع شجرة الملفات|Положение дерева файлов|Position de l’arborescence|Position des Dateibaums|Posición del árbol de archivos',
+    'Preview tabs': 'Preview tabs|预览标签页|預覽分頁|プレビュータブ|علامات تبويب المعاينة|Вкладки предпросмотра|Onglets d’aperçu|Vorschau-Tabs|Pestañas de vista previa',
+    'Auto save': 'Auto save|自动保存|自動儲存|自動保存|حفظ تلقائي|Автосохранение|Enregistrement automatique|Automatisch speichern|Guardado automático',
+    'Tab key indents': 'Tab key indents|Tab 键缩进|Tab 鍵縮排|Tab キーでインデント|مفتاح Tab للمسافة البادئة|Отступ клавишей Tab|La touche Tab indente|Tab-Taste rückt ein|La tecla Tab sangra',
+    'Word wrap': 'Word wrap|自动换行|自動換行|折り返し|التفاف النص|Перенос строк|Retour à la ligne|Zeilenumbruch|Ajuste de línea',
+    'Indent guides': 'Indent guides|缩进参考线|縮排參考線|インデントガイド|أدلة المسافة البادئة|Направляющие отступов|Guides d’indentation|Einrückungshilfslinien|Guías de sangría',
+    'Show whitespace': 'Show whitespace|显示空白字符|顯示空白字元|空白文字を表示|إظهار المسافات|Показывать пробелы|Afficher les espaces|Leerzeichen anzeigen|Mostrar espacios en blanco',
+    'Scroll past end': 'Scroll past end|滚动超过末尾|捲動超過結尾|末尾を越えてスクロール|التمرير بعد النهاية|Прокрутка за конец|Défiler après la fin|Über das Ende hinaus scrollen|Desplazar más allá del final',
+    'Tab size': 'Tab size|制表符宽度|定位字元寬度|タブのサイズ|حجم علامة الجدولة|Размер табуляции|Taille de tabulation|Tabgröße|Tamaño de tabulación',
+    'Cursor style': 'Cursor style|光标样式|游標樣式|カーソルのスタイル|نمط المؤشر|Стиль курсора|Style du curseur|Cursorstil|Estilo del cursor',
+    'Block': 'Block|块|區塊|ブロック|كتلة|Блок|Bloc|Block|Bloque',
+    'Bar': 'Bar|竖线|直線|バー|شريط|Черта|Barre|Balken|Barra',
+    'Underline': 'Underline|下划线|底線|下線|تسطير|Подчёркивание|Souligné|Unterstrich|Subrayado',
+    'Blink cursor': 'Blink cursor|光标闪烁|游標閃爍|カーソルを点滅|وميض المؤشر|Мигающий курсор|Curseur clignotant|Cursor blinkt|Cursor parpadeante',
+    'Copy on select': 'Copy on select|选中即复制|選取即複製|選択時にコピー|النسخ عند التحديد|Копировать при выделении|Copier à la sélection|Beim Markieren kopieren|Copiar al seleccionar',
+    'Scrollback': 'Scrollback|回滚行数|回捲行數|スクロールバック|سجل التمرير|Прокрутка назад|Historique de défilement|Scrollback|Historial de desplazamiento',
+    'File list position': 'File list position|文件列表位置|檔案清單位置|ファイル一覧の位置|موضع قائمة الملفات|Положение списка файлов|Position de la liste des fichiers|Position der Dateiliste|Posición de la lista de archivos',
+    'Group files by folder': 'Group files by folder|按文件夹分组文件|依資料夾分組檔案|フォルダーごとにファイルをグループ化|تجميع الملفات حسب المجلد|Группировать файлы по папкам|Grouper les fichiers par dossier|Dateien nach Ordner gruppieren|Agrupar archivos por carpeta',
+    'Separate test, build, and generated files': 'Separate test, build, and generated files|单独列出测试、构建和生成的文件|分開列出測試、建置和產生的檔案|テスト、ビルド、生成ファイルを分ける|فصل ملفات الاختبار والبناء والملفات المولَّدة|Отделять тестовые, сборочные и сгенерированные файлы|Séparer les fichiers de test, de build et générés|Test-, Build- und generierte Dateien trennen|Separar archivos de prueba, compilación y generados',
+    'Side by side': 'Side by side|并排|並排|左右に並べる|جنبًا إلى جنب|Рядом|Côte à côte|Nebeneinander|En paralelo',
+    'Highlight changed words': 'Highlight changed words|高亮更改的词|醒目提示變更的字詞|変更された単語を強調|تمييز الكلمات المتغيرة|Выделять изменённые слова|Surligner les mots modifiés|Geänderte Wörter hervorheben|Resaltar palabras cambiadas',
+    'Hide whitespace changes': 'Hide whitespace changes|隐藏空白更改|隱藏空白變更|空白の変更を非表示|إخفاء تغييرات المسافات|Скрывать изменения пробелов|Masquer les modifications d’espaces|Leerzeichenänderungen ausblenden|Ocultar cambios de espacios',
+    'Hermes view': 'Hermes view|Hermes 视图|Hermes 檢視|Hermes ビュー|عرض Hermes|Вид Hermes|Vue Hermes|Hermes-Ansicht|Vista de Hermes',
+    // The Changes pane.
+    'Binary file': 'Binary file|二进制文件|二進位檔案|バイナリファイル|ملف ثنائي|Двоичный файл|Fichier binaire|Binärdatei|Archivo binario',
+    'Made executable': 'Made executable|已设为可执行|已設為可執行|実行可能に変更|أصبح قابلًا للتنفيذ|Сделан исполняемым|Rendu exécutable|Ausführbar gemacht|Ahora es ejecutable',
+    'No longer executable': 'No longer executable|不再可执行|不再可執行|実行不可に変更|لم يعد قابلًا للتنفيذ|Больше не исполняемый|N’est plus exécutable|Nicht mehr ausführbar|Ya no es ejecutable',
+    'Renamed from {0}': 'Renamed from {0}|重命名自 {0}|重新命名自 {0}|{0} から名前を変更|أُعيدت تسميته من {0}|Переименован из {0}|Renommé depuis {0}|Umbenannt von {0}|Renombrado desde {0}',
+    'Could not load this diff.': 'Could not load this diff.|无法加载此差异。|無法載入此差異。|この差分を読み込めませんでした。|تعذّر تحميل هذا الفرق.|Не удалось загрузить этот дифф.|Impossible de charger ce diff.|Dieser Diff konnte nicht geladen werden.|No se pudo cargar este diff.',
+    'Image file': 'Image file|图像文件|影像檔案|画像ファイル|ملف صورة|Файл изображения|Fichier image|Bilddatei|Archivo de imagen',
+    'No text changes': 'No text changes|没有文本更改|沒有文字變更|テキストの変更はありません|لا توجد تغييرات نصية|Нет текстовых изменений|Aucune modification de texte|Keine Textänderungen|Sin cambios de texto',
+    'View image': 'View image|查看图像|檢視影像|画像を表示|عرض الصورة|Показать изображение|Afficher l’image|Bild anzeigen|Ver imagen',
+    'Test files': 'Test files|测试文件|測試檔案|テストファイル|ملفات الاختبار|Тестовые файлы|Fichiers de test|Testdateien|Archivos de prueba',
+    'Build files': 'Build files|构建文件|建置檔案|ビルドファイル|ملفات البناء|Файлы сборки|Fichiers de build|Build-Dateien|Archivos de compilación',
+    'Generated files': 'Generated files|生成的文件|產生的檔案|生成されたファイル|الملفات المولَّدة|Сгенерированные файлы|Fichiers générés|Generierte Dateien|Archivos generados',
+    'Hide files': 'Hide files|隐藏文件|隱藏檔案|ファイルを非表示|إخفاء الملفات|Скрыть файлы|Masquer les fichiers|Dateien ausblenden|Ocultar archivos',
+    'Show files': 'Show files|显示文件|顯示檔案|ファイルを表示|إظهار الملفات|Показать файлы|Afficher les fichiers|Dateien anzeigen|Mostrar archivos',
+    'Go to file': 'Go to file|转到文件|前往檔案|ファイルへ移動|الانتقال إلى ملف|Перейти к файлу|Aller au fichier|Zu Datei wechseln|Ir al archivo',
+    'More actions': 'More actions|更多操作|更多動作|その他の操作|إجراءات إضافية|Другие действия|Plus d’actions|Weitere Aktionen|Más acciones',
+    'Close Changes': 'Close Changes|关闭更改|關閉變更|変更を閉じる|إغلاق التغييرات|Закрыть изменения|Fermer les modifications|Änderungen schließen|Cerrar cambios',
+    'Changed files': 'Changed files|已更改的文件|已變更的檔案|変更されたファイル|الملفات المتغيرة|Изменённые файлы|Fichiers modifiés|Geänderte Dateien|Archivos cambiados',
+    'Resize file list': 'Resize file list|调整文件列表大小|調整檔案清單大小|ファイル一覧のサイズを変更|تغيير حجم قائمة الملفات|Изменить размер списка файлов|Redimensionner la liste des fichiers|Dateiliste anpassen|Cambiar tamaño de la lista de archivos',
+    'Whitespace only': 'Whitespace only|仅空白字符|僅空白字元|空白のみ|مسافات فقط|Только пробелы|Espaces uniquement|Nur Leerzeichen|Solo espacios',
+    'Loading changes': 'Loading changes|正在加载更改|正在載入變更|変更を読み込み中|جارٍ تحميل التغييرات|Загрузка изменений|Chargement des modifications|Änderungen werden geladen|Cargando cambios',
+    'Couldn’t load the changes': 'Couldn’t load the changes|无法加载更改|無法載入變更|変更を読み込めませんでした|تعذّر تحميل التغييرات|Не удалось загрузить изменения|Impossible de charger les modifications|Die Änderungen konnten nicht geladen werden|No se pudieron cargar los cambios',
+    'Try again': 'Try again|重试|重試|再試行|حاول مرة أخرى|Повторить|Réessayer|Erneut versuchen|Reintentar',
+    'Changes need a Git repository': 'Changes need a Git repository|更改需要 Git 仓库|變更需要 Git 儲存庫|変更には Git リポジトリが必要です|تتطلب التغييرات مستودع Git|Для изменений нужен Git-репозиторий|Les modifications nécessitent un dépôt Git|Änderungen benötigen ein Git-Repository|Los cambios necesitan un repositorio Git',
+    'None was found for this session, or its folder couldn’t be reached.': 'None was found for this session, or its folder couldn’t be reached.|未找到此会话的仓库，或无法访问其文件夹。|找不到此工作階段的儲存庫，或無法存取其資料夾。|このセッションのリポジトリが見つからないか、フォルダーにアクセスできませんでした。|لم يُعثر على مستودع لهذه الجلسة، أو تعذّر الوصول إلى مجلدها.|Для этого сеанса репозиторий не найден, или его папка недоступна.|Aucun dépôt trouvé pour cette session, ou son dossier est inaccessible.|Für diese Session wurde keins gefunden, oder ihr Ordner war nicht erreichbar.|No se encontró ninguno para esta sesión o no se pudo acceder a su carpeta.',
+    'No uncommitted changes': 'No uncommitted changes|没有未提交的更改|沒有未提交的變更|コミットされていない変更はありません|لا توجد تغييرات غير مُودَعة|Нет незафиксированных изменений|Aucune modification non validée|Keine nicht committeten Änderungen|No hay cambios sin confirmar',
+    'No changes to show': 'No changes to show|没有可显示的更改|沒有可顯示的變更|表示する変更はありません|لا توجد تغييرات لعرضها|Нет изменений для показа|Aucune modification à afficher|Keine Änderungen vorhanden|No hay cambios que mostrar',
+    'Uncommitted changes': 'Uncommitted changes|未提交的更改|未提交的變更|コミットされていない変更|تغييرات غير مُودَعة|Незафиксированные изменения|Modifications non validées|Nicht committete Änderungen|Cambios sin confirmar',
+    'working tree': 'working tree|工作树|工作樹|作業ツリー|شجرة العمل|рабочее дерево|arbre de travail|Arbeitsverzeichnis|árbol de trabajo',
+    'Diff scope: {0}': 'Diff scope: {0}|差异范围：{0}|差異範圍：{0}|差分の範囲: {0}|نطاق الفرق: {0}|Область сравнения: {0}|Portée du diff : {0}|Diff-Bereich: {0}|Alcance del diff: {0}',
+    'Files are collapsed for large diffs. Select a file to expand it.': 'Files are collapsed for large diffs. Select a file to expand it.|大型差异中的文件已折叠。选择一个文件即可展开。|大型差異中的檔案已摺疊。選取檔案即可展開。|大きな差分ではファイルが折りたたまれています。ファイルを選択すると展開されます。|تُطوى الملفات في الفروق الكبيرة. حدّد ملفًا لتوسيعه.|В больших диффах файлы свёрнуты. Выберите файл, чтобы развернуть его.|Les fichiers sont réduits pour les gros diffs. Sélectionnez un fichier pour le développer.|Bei großen Diffs sind Dateien eingeklappt. Wählen Sie eine Datei aus, um sie aufzuklappen.|Los archivos se contraen en diffs grandes. Selecciona un archivo para expandirlo.',
+    'Open file': 'Open file|打开文件|開啟檔案|ファイルを開く|فتح الملف|Открыть файл|Ouvrir le fichier|Datei öffnen|Abrir archivo',
+    'Search branches': 'Search branches|搜索分支|搜尋分支|ブランチを検索|البحث في الفروع|Поиск веток|Rechercher des branches|Branches durchsuchen|Buscar ramas',
+    'Couldn’t load branches': 'Couldn’t load branches|无法加载分支|無法載入分支|ブランチを読み込めませんでした|تعذّر تحميل الفروع|Не удалось загрузить ветки|Impossible de charger les branches|Branches konnten nicht geladen werden|No se pudieron cargar las ramas',
+    'Loading branches…': 'Loading branches…|正在加载分支…|正在載入分支…|ブランチを読み込み中…|جارٍ تحميل الفروع…|Загрузка веток…|Chargement des branches…|Branches werden geladen…|Cargando ramas…',
+    'No branches match': 'No branches match|没有匹配的分支|沒有相符的分支|一致するブランチはありません|لا توجد فروع مطابقة|Нет подходящих веток|Aucune branche ne correspond|Keine passenden Branches|Ninguna rama coincide',
+    'All changes': 'All changes|所有更改|所有變更|すべての変更|كل التغييرات|Все изменения|Toutes les modifications|Alle Änderungen|Todos los cambios',
+    'vs {0}': 'vs {0}|对比 {0}|對比 {0}|{0} と比較|مقابل {0}|против {0}|vs {0}|vs. {0}|vs. {0}',
+    'Compare against': 'Compare against|比较对象|比較對象|比較対象|المقارنة مع|Сравнить с|Comparer à|Vergleichen mit|Comparar con',
+    'Needs a wider pane': 'Needs a wider pane|需要更宽的面板|需要更寬的面板|ペインの幅が足りません|يحتاج إلى لوحة أعرض|Нужна более широкая панель|Nécessite un volet plus large|Benötigt einen breiteren Bereich|Necesita un panel más ancho',
+    'Refresh': '@common.refresh|Refresh',
+    'Collapse all files': 'Collapse all files|折叠所有文件|摺疊所有檔案|すべてのファイルを折りたたむ|طي كل الملفات|Свернуть все файлы|Réduire tous les fichiers|Alle Dateien einklappen|Contraer todos los archivos',
+    'Expand all files': 'Expand all files|展开所有文件|展開所有檔案|すべてのファイルを展開|توسيع كل الملفات|Развернуть все файлы|Développer tous les fichiers|Alle Dateien aufklappen|Expandir todos los archivos',
+    'This diff is too large to expand at once. Select a file to expand it.': 'This diff is too large to expand at once. Select a file to expand it.|此差异太大，无法一次展开。选择一个文件即可展开。|此差異太大，無法一次展開。選取檔案即可展開。|この差分は大きすぎて一度に展開できません。ファイルを選択すると展開されます。|هذا الفرق كبير جدًا لتوسيعه دفعة واحدة. حدّد ملفًا لتوسيعه.|Этот дифф слишком велик, чтобы развернуть его целиком. Выберите файл, чтобы развернуть его.|Ce diff est trop volumineux pour tout développer. Sélectionnez un fichier pour le développer.|Dieser Diff ist zu groß, um alles aufzuklappen. Wählen Sie eine Datei aus, um sie aufzuklappen.|Este diff es demasiado grande para expandirlo de una vez. Selecciona un archivo para expandirlo.',
+    'Copy path': '@fileMenu.copyPath|Copy path',
+    'Search changed files': 'Search changed files|搜索已更改的文件|搜尋已變更的檔案|変更されたファイルを検索|البحث في الملفات المتغيرة|Поиск изменённых файлов|Rechercher dans les fichiers modifiés|Geänderte Dateien durchsuchen|Buscar archivos cambiados',
+    '{0} more files. Keep typing to narrow.': '{0} more files. Keep typing to narrow.|还有 {0} 个文件。继续输入以缩小范围。|還有 {0} 個檔案。繼續輸入以縮小範圍。|ほか {0} 件のファイル。入力を続けて絞り込んでください。|{0} ملفات أخرى. تابع الكتابة لتضييق النتائج.|Ещё файлов: {0}. Продолжайте вводить, чтобы сузить поиск.|{0} fichiers de plus. Continuez à taper pour affiner.|{0} weitere Dateien. Tippen Sie weiter, um einzugrenzen.|{0} archivos más. Sigue escribiendo para acotar.',
+    // The file browser and editor.
+    'Searching…': 'Searching…|正在搜索…|正在搜尋…|検索中…|جارٍ البحث…|Поиск…|Recherche…|Wird gesucht…|Buscando…',
+    'Filter files': 'Filter files|筛选文件|篩選檔案|ファイルを絞り込む|تصفية الملفات|Фильтр файлов|Filtrer les fichiers|Dateien filtern|Filtrar archivos',
+    'Filter files…': 'Filter files…|筛选文件…|篩選檔案…|ファイルを絞り込む…|تصفية الملفات…|Фильтр файлов…|Filtrer les fichiers…|Dateien filtern…|Filtrar archivos…',
+    'Matching files': 'Matching files|匹配的文件|相符的檔案|一致するファイル|الملفات المطابقة|Подходящие файлы|Fichiers correspondants|Passende Dateien|Archivos coincidentes',
+    'Edit': 'Edit|编辑|編輯|編集|تعديل|Изменить|Modifier|Bearbeiten|Editar',
+    'More tabs': 'More tabs|更多标签页|更多分頁|その他のタブ|علامات تبويب إضافية|Другие вкладки|Plus d’onglets|Weitere Tabs|Más pestañas',
+    'Show file tree': 'Show file tree|显示文件树|顯示檔案樹|ファイルツリーを表示|إظهار شجرة الملفات|Показать дерево файлов|Afficher l’arborescence|Dateibaum anzeigen|Mostrar árbol de archivos',
+    'No matching files': 'No matching files|没有匹配的文件|沒有相符的檔案|一致するファイルはありません|لا توجد ملفات مطابقة|Нет подходящих файлов|Aucun fichier correspondant|Keine passenden Dateien|No hay archivos coincidentes',
+    // The backend dock: update rows and the messaging platforms section.
+    'Update available': 'Update available|有可用更新|有可用更新|アップデートがあります|يتوفر تحديث|Доступно обновление|Mise à jour disponible|Update verfügbar|Actualización disponible',
+    'Update available: {0}': 'Update available: {0}|有可用更新：{0}|有可用更新：{0}|アップデートがあります: {0}|يتوفر تحديث: {0}|Доступно обновление: {0}|Mise à jour disponible : {0}|Update verfügbar: {0}|Actualización disponible: {0}',
+    'Updating Hermes…': 'Updating Hermes…|正在更新 Hermes…|正在更新 Hermes…|Hermes を更新中…|جارٍ تحديث Hermes…|Обновление Hermes…|Mise à jour de Hermes…|Hermes wird aktualisiert…|Actualizando Hermes…',
+    'Backend update available': 'Backend update available|有可用的后端更新|有可用的後端更新|バックエンドのアップデートがあります|يتوفر تحديث للخادم الخلفي|Доступно обновление бэкенда|Mise à jour du backend disponible|Backend-Update verfügbar|Actualización del backend disponible',
+    'Updating backend…': 'Updating backend…|正在更新后端…|正在更新後端…|バックエンドを更新中…|جارٍ تحديث الخادم الخلفي…|Обновление бэкенда…|Mise à jour du backend…|Backend wird aktualisiert…|Actualizando backend…',
+    'App update available': 'App update available|有可用的应用更新|有可用的應用程式更新|アプリのアップデートがあります|يتوفر تحديث للتطبيق|Доступно обновление приложения|Mise à jour de l’app disponible|App-Update verfügbar|Actualización de la app disponible',
+    'Updating app…': 'Updating app…|正在更新应用…|正在更新應用程式…|アプリを更新中…|جارٍ تحديث التطبيق…|Обновление приложения…|Mise à jour de l’app…|App wird aktualisiert…|Actualizando app…',
+    'Messaging platforms': '@shell.gatewayMenu.messagingPlatforms|Messaging platforms|消息平台|訊息平台|メッセージングプラットフォーム|منصات المراسلة|Платформы сообщений|Plateformes de messagerie|Messaging-Plattformen|Plataformas de mensajería',
+    'Messaging gateway': 'Messaging gateway|消息网关|訊息閘道|メッセージングゲートウェイ|بوابة المراسلة|Шлюз сообщений|Gateway de messagerie|Messaging-Gateway|Gateway de mensajería',
+    'Stopped': 'Stopped|已停止|已停止|停止中|متوقف|Остановлен|Arrêté|Gestoppt|Detenido',
+    'Unknown': 'Unknown|未知|未知|不明|غير معروف|Неизвестно|Inconnu|Unbekannt|Desconocido',
+    // The side panes: background tasks and the side chat.
+    'No background tasks': 'No background tasks|没有后台任务|沒有背景工作|バックグラウンドタスクはありません|لا توجد مهام في الخلفية|Нет фоновых задач|Aucune tâche en arrière-plan|Keine Hintergrundaufgaben|No hay tareas en segundo plano',
+    'Subagents and background commands from this session show here.': 'Subagents and background commands from this session show here.|此会话的子代理和后台命令会显示在这里。|此工作階段的子代理和背景命令會顯示在這裡。|このセッションのサブエージェントとバックグラウンドコマンドがここに表示されます。|تظهر هنا الوكلاء الفرعيون والأوامر الخلفية لهذه الجلسة.|Здесь появляются субагенты и фоновые команды этого сеанса.|Les sous-agents et commandes en arrière-plan de cette session s’affichent ici.|Subagenten und Hintergrundbefehle dieser Session erscheinen hier.|Los subagentes y comandos en segundo plano de esta sesión aparecen aquí.',
+    'Stop': '@assistant.thread.stop|Stop|停止|停止|停止|إيقاف|Стоп|Arrêter|Stopp|Detener',
+    'Ask a side question': 'Ask a side question|提一个旁支问题|提一個旁支問題|サイドで質問する|اطرح سؤالًا جانبيًا|Задайте вопрос в стороне|Posez une question à part|Eine Nebenfrage stellen|Haz una pregunta aparte',
+    'Side question': 'Side question|旁支问题|旁支問題|サイドの質問|سؤال جانبي|Вопрос в стороне|Question à part|Nebenfrage|Pregunta aparte',
+    'Send': 'Send|发送|傳送|送信|إرسال|Отправить|Envoyer|Senden|Enviar',
+    'Ask about this session. The answer comes from what it already knows and stays out of the conversation.': 'Ask about this session. The answer comes from what it already knows and stays out of the conversation.|询问关于此会话的问题。回答基于它已知的内容，不会进入对话。|詢問關於此工作階段的問題。回答根據它已知的內容，不會進入對話。|このセッションについて質問できます。回答はセッションが既に知っている内容から作られ、会話には入りません。|اسأل عن هذه الجلسة. تأتي الإجابة مما تعرفه بالفعل وتبقى خارج المحادثة.|Спросите об этом сеансе. Ответ основан на том, что он уже знает, и не попадает в разговор.|Posez une question sur cette session. La réponse vient de ce qu’elle sait déjà et reste hors de la conversation.|Fragen Sie zu dieser Session. Die Antwort stammt aus dem, was sie bereits weiß, und bleibt außerhalb der Unterhaltung.|Pregunta sobre esta sesión. La respuesta sale de lo que ya sabe y queda fuera de la conversación.',
+    'Send a message first: a side chat asks about a started session.': 'Send a message first: a side chat asks about a started session.|请先发送一条消息：侧边聊天针对已开始的会话提问。|請先傳送一則訊息：側邊聊天針對已開始的工作階段提問。|先にメッセージを送信してください。サイドチャットは開始済みのセッションについて質問します。|أرسل رسالة أولًا: الدردشة الجانبية تسأل عن جلسة بدأت بالفعل.|Сначала отправьте сообщение: боковой чат спрашивает о начатом сеансе.|Envoyez d’abord un message : la discussion latérale porte sur une session commencée.|Senden Sie zuerst eine Nachricht: Ein Seitenchat fragt zu einer gestarteten Session.|Envía primero un mensaje: el chat lateral pregunta sobre una sesión iniciada.',
+    'No answer came back.': 'No answer came back.|没有收到回答。|沒有收到回答。|回答が返ってきませんでした。|لم تصل أي إجابة.|Ответ не пришёл.|Aucune réponse n’est revenue.|Es kam keine Antwort zurück.|No llegó ninguna respuesta.',
+    // The browser's annotate bar.
+    'Annotate': '@preview.web.annotate|Annotate|标注|標註|注釈|إضافة تعليقات|Аннотировать|Annoter|Annotieren|Anotar',
+    'Select element': 'Select element|选择元素|選取元素|要素を選択|تحديد عنصر|Выбрать элемент|Sélectionner un élément|Element auswählen|Seleccionar elemento',
+    'Draw': 'Draw|绘制|繪製|描画|رسم|Рисовать|Dessiner|Zeichnen|Dibujar',
+    'Shapes': 'Shapes|形状|形狀|図形|الأشكال|Фигуры|Formes|Formen|Formas',
+    'Text': 'Text|文本|文字|テキスト|نص|Текст|Texte|Text|Texto',
+    'Color': 'Color|颜色|顏色|色|اللون|Цвет|Couleur|Farbe|Color',
+    'Stroke width': 'Stroke width|线条粗细|線條粗細|線の太さ|سُمك الخط|Толщина линии|Épaisseur du trait|Strichstärke|Grosor del trazo',
+    'Add to chat': '@rightSidebar.addToChat|Add to chat|添加到对话|新增至聊天|チャットに追加|إضافة للمحادثة|Добавить в чат|Ajouter à la conversation|Zum Chat hinzufügen|Añadir al chat',
+    'Stop annotating': 'Stop annotating|停止标注|停止標註|注釈を終了|إيقاف إضافة التعليقات|Завершить аннотирование|Arrêter d’annoter|Annotieren beenden|Dejar de anotar',
+    'Line': 'Line|直线|直線|線|خط|Линия|Ligne|Linie|Línea',
+    'Arrow': 'Arrow|箭头|箭頭|矢印|سهم|Стрелка|Flèche|Pfeil|Flecha',
+    'Rectangle': 'Rectangle|矩形|矩形|四角形|مستطيل|Прямоугольник|Rectangle|Rechteck|Rectángulo',
+    'Ellipse': 'Ellipse|椭圆|橢圓|楕円|شكل بيضاوي|Эллипс|Ellipse|Ellipse|Elipse',
+    'Step': 'Step|步骤编号|步驟編號|ステップ番号|خطوة|Шаг|Étape|Schritt|Paso',
+    // The terminal header.
+    'Dock terminal': 'Dock terminal|停靠终端|停駐終端機|ターミナルをドッキング|إرساء الطرفية|Закрепить терминал|Ancrer le terminal|Terminal andocken|Acoplar terminal',
+    // The Changes scope: "main → working tree".
+    'scope-to': 'to|到|到|まで|إلى|до|vers|bis|a',
+    'No answer: Hermes was reloaded first.':'No answer: Hermes was reloaded first.|没有回答：Hermes 先被重新加载了。|沒有回答：Hermes 先被重新載入了。|回答なし: 先に Hermes が再読み込みされました。|لا توجد إجابة: أُعيد تحميل Hermes أولًا.|Нет ответа: Hermes был перезагружен раньше.|Pas de réponse : Hermes a été rechargé avant.|Keine Antwort: Hermes wurde vorher neu geladen.|Sin respuesta: Hermes se recargó antes.',
+    'new-session': '@sidebar.nav.new-session|New session|新建会话|新增工作階段|新しいセッション|جلسة جديدة|Новый сеанс|Nouvelle session|Neue Session|Nueva sesión',
+    'All': 'All|全部|全部|すべて|الكل|Все|Tout|Alle|Todo',
+    'Artifacts': 'Artifacts|产物|成品|アーティファクト|المخرجات|Артефакты|Artefacts|Artefakte|Artefactos',
+    'Sessions': 'Sessions|会话|工作階段|セッション|الجلسات|Сеансы|Sessions|Sessions|Sesiones',
+    'Projects': 'Projects|项目|專案|プロジェクト|المشاريع|Проекты|Projets|Projekte|Proyectos',
+    'Scheduled': 'Scheduled|定时任务|排程|スケジュール|المجدولة|Запланированные|Planifiées|Geplant|Programadas',
+    'Actions': 'Actions|操作|動作|アクション|الإجراءات|Действия|Actions|Aktionen|Acciones',
+    'Artifacts live on Hermes’ Artifacts page.': 'Artifacts live on Hermes’ Artifacts page.|产物位于 Hermes 的“产物”页面。|成品位於 Hermes 的「成品」頁面。|アーティファクトは Hermes のアーティファクトページにあります。|توجد المخرجات في صفحة المخرجات في Hermes.|Артефакты находятся на странице «Артефакты» в Hermes.|Les artefacts se trouvent sur la page Artefacts de Hermes.|Artefakte befinden sich auf der Artefakte-Seite von Hermes.|Los artefactos están en la página Artefactos de Hermes.',
+    'Open Artifacts': 'Open Artifacts|打开产物|開啟成品|アーティファクトを開く|فتح المخرجات|Открыть артефакты|Ouvrir les artefacts|Artefakte öffnen|Abrir artefactos',
+    'Scheduled jobs live on Hermes’ Scheduled jobs page.': 'Scheduled jobs live on Hermes’ Scheduled jobs page.|定时任务位于 Hermes 的“定时任务”页面。|排程工作位於 Hermes 的「排程工作」頁面。|スケジュール済みジョブは Hermes のスケジュール済みジョブページにあります。|توجد المهام المجدولة في صفحة المهام المجدولة في Hermes.|Запланированные задачи находятся на странице «Запланированные задачи» в Hermes.|Les tâches planifiées se trouvent sur la page Tâches planifiées de Hermes.|Geplante Jobs befinden sich auf der Seite „Geplante Jobs“ von Hermes.|Las tareas programadas están en la página Tareas programadas de Hermes.',
+    'Open Scheduled jobs': 'Open Scheduled jobs|打开定时任务|開啟排程工作|スケジュール済みジョブを開く|فتح المهام المجدولة|Открыть запланированные задачи|Ouvrir les tâches planifiées|Geplante Jobs öffnen|Abrir tareas programadas',
+    'Past hour': 'Past hour|过去一小时|過去一小時|1 時間以内|الساعة الماضية|За последний час|Dernière heure|Letzte Stunde|Última hora',
+    'Yesterday': 'Yesterday|昨天|昨天|昨日|أمس|Вчера|Hier|Gestern|Ayer',
+    'Past week': 'Past week|过去一周|過去一週|過去 1 週間|الأسبوع الماضي|За последнюю неделю|7 derniers jours|Letzte 7 Tage|Últimos 7 días',
+    'Past month': 'Past month|过去一个月|過去一個月|過去 1 か月|الشهر الماضي|За последний месяц|Mois dernier|Letzter Monat|Último mes',
+    'Older': 'Older|更早|更早|それ以前|أقدم|Ранее|Plus ancien|Älter|Más antiguo',
+    'Untitled': 'Untitled|未命名|未命名|無題|بلا عنوان|Без названия|Sans titre|Unbenannt|Sin título',
+    'Code session': 'Code session|代码会话|程式碼工作階段|コードセッション|جلسة برمجة|Сеанс кода|Session de code|Code-Session|Sesión de código',
+    'Session': 'Session|会话|工作階段|セッション|جلسة|Сеанс|Session|Session|Sesión',
+    'Project': 'Project|项目|專案|プロジェクト|مشروع|Проект|Projet|Projekt|Proyecto',
+    'session-count-one': '{0} session|{0} 个会话|{0} 個工作階段|{0} 件のセッション|{0} جلسة|{0} сеанс|{0} session|{0} Session|{0} sesión',
+    'session-count': '{0} sessions|{0} 个会话|{0} 個工作階段|{0} 件のセッション|{0} جلسات|Сеансов: {0}|{0} sessions|{0} Sessions|{0} sesiones',
+    'Action': 'Action|操作|動作|アクション|إجراء|Действие|Action|Aktion|Acción',
+    'Hermes action': 'Hermes action|Hermes 操作|Hermes 動作|Hermes アクション|إجراء Hermes|Действие Hermes|Action Hermes|Hermes-Aktion|Acción de Hermes',
+    'Hermes command palette': 'Hermes command palette|Hermes 命令面板|Hermes 命令面板|Hermes コマンドパレット|لوحة أوامر Hermes|Палитра команд Hermes|Palette de commandes Hermes|Hermes-Befehlspalette|Paleta de comandos de Hermes',
+    'Setting': 'Setting|设置|設定|設定|إعداد|Настройка|Paramètre|Einstellung|Ajuste',
+    'Recents': 'Recents|最近|最近|最近|الأحدث|Недавние|Récents|Zuletzt|Recientes',
+    'Loading…': 'Loading…|加载中…|載入中…|読み込み中…|جارٍ التحميل…|Загрузка…|Chargement…|Wird geladen…|Cargando…',
+    'Pin': 'Pin|置顶|釘選|ピン留め|تثبيت|Закрепить|Épingler|Anheften|Fijar',
+    'Unpin': 'Unpin|取消置顶|取消釘選|ピン留めを解除|إلغاء التثبيت|Открепить|Désépingler|Nicht mehr anheften|Desfijar',
+    'Back': 'Back|返回|返回|戻る|رجوع|Назад|Retour|Zurück|Atrás',
+    'Forward': 'Forward|前进|前進|進む|تقدم|Вперёд|Suivant|Vorwärts|Adelante',
+    'View source': 'View source|查看源代码|檢視原始碼|ソースを表示|عرض المصدر|Показать исходный код|Afficher la source|Quelltext anzeigen|Ver código fuente',
+    'Preview': 'Preview|预览|預覽|プレビュー|معاينة|Предпросмотр|Aperçu|Vorschau|Vista previa',
+    'Expand Changes': 'Expand Changes|展开更改|展開變更|変更を展開|توسيع التغييرات|Развернуть изменения|Développer les modifications|Änderungen erweitern|Expandir cambios',
+    'Restore Changes': 'Restore Changes|还原更改|還原變更|変更を元のサイズに戻す|استعادة حجم التغييرات|Свернуть изменения|Réduire les modifications|Änderungen verkleinern|Contraer cambios',
+    'Expand browser': 'Expand browser|展开浏览器|展開瀏覽器|ブラウザーを展開|توسيع المتصفح|Развернуть браузер|Développer le navigateur|Browser erweitern|Expandir navegador',
+    'Expand terminal': 'Expand terminal|展开终端|展開終端機|ターミナルを展開|توسيع الطرفية|Развернуть терминал|Développer le terminal|Terminal erweitern|Expandir terminal',
+    'Show session': 'Show session|显示会话|顯示工作階段|セッションを表示|إظهار الجلسة|Показать сеанс|Afficher la session|Session anzeigen|Mostrar sesión',
+    'Float the terminal': 'Float the terminal|浮动显示终端|浮動顯示終端機|ターミナルをフローティング表示|تعويم الطرفية|Сделать терминал плавающим|Rendre le terminal flottant|Terminal schwebend anzeigen|Hacer flotante el terminal',
+    'Session details': 'Session details|会话详情|工作階段詳細資料|セッションの詳細|تفاصيل الجلسة|Сведения о сеансе|Détails de la session|Session-Details|Detalles de la sesión',
+    'add-favorite': '@shell.modelMenu.addFavorite|Add to favorites|添加到收藏|加入我的最愛|お気に入りに追加|إضافة إلى المفضلة|Добавить в избранное|Ajouter aux favoris|Zu Favoriten hinzufügen|Añadir a favoritos',
+    'remove-favorite': '@shell.modelMenu.removeFavorite|Remove from favorites|从收藏中移除|從我的最愛移除|お気に入りから削除|إزالة من المفضلة|Убрать из избранного|Retirer des favoris|Aus Favoriten entfernen|Quitar de favoritos',
+    'Change type': 'Change type|切换类型|切換類型|種類を切り替え|تغيير النوع|Сменить тип|Changer de type|Typ wechseln|Cambiar tipo',
+    'no-results': 'No results in {0}|在“{0}”中没有结果|在「{0}」中沒有結果|{0} に結果はありません|لا نتائج في {0}|Нет результатов в разделе «{0}»|Aucun résultat dans {0}|Keine Ergebnisse in {0}|No hay resultados en {0}',
+    'Search all': 'Search all|全部搜索|搜尋全部|すべて検索|البحث في الكل|Искать везде|Tout rechercher|Alles durchsuchen|Buscar en todo',
+    'context-free': 'Free space|可用空间|可用空間|空き容量|المساحة الحرة|Свободно|Espace libre|Freier Platz|Espacio libre',
+    'context-loading': '@shell.statusbar.contextUsagePanel.loading|Loading breakdown…',
+    'context-empty': '@shell.statusbar.contextUsagePanel.empty|No context data yet',
+    'context-conversation': '@shell.statusbar.contextUsagePanel.categories.conversation|Conversation',
+    'context-mcp': '@shell.statusbar.contextUsagePanel.categories.mcp|MCP',
+    'context-memory': '@shell.statusbar.contextUsagePanel.categories.memory|Memory',
+    'context-rules': '@shell.statusbar.contextUsagePanel.categories.rules|Rules',
+    'context-skills': '@shell.statusbar.contextUsagePanel.categories.skills|Skills',
+    'context-subagent_definitions': '@shell.statusbar.contextUsagePanel.categories.subagent_definitions|Subagent definitions',
+    'context-system_prompt': '@shell.statusbar.contextUsagePanel.categories.system_prompt|System prompt',
+    'context-tool_definitions': '@shell.statusbar.contextUsagePanel.categories.tool_definitions|Tool definitions'
+  }
+}
+
+function skinText(key, ...args) {
+  const entry = skinTextTable()[key]
+  if (entry === undefined) return key
+  const parts = entry.split('|')
+  const hermesKey = parts[0].startsWith('@') ? parts.shift().slice(1) : null
+  const locale = skinLocale()
+  let text = parts[['en', 'zh', 'zh-hant', 'ja', 'ar', 'ru', 'fr', 'de', 'es'].indexOf(locale)] || parts[0]
+  const rawLang = (globalThis.document?.documentElement?.lang || '').trim().toLowerCase()
+  const nonEnglish = locale !== 'en' || (rawLang !== '' && rawLang !== 'en' && !rawLang.startsWith('en-'))
+  const translate = hermesKey && nonEnglish ? hermesTranslator() : null
+  const hermesText = translate ? translatedHermesLabel(translate, hermesKey) : null
+  // Hermes answers English for a key its language lacks: the skin's own then.
+  if (hermesText && hermesText !== parts[0]) text = hermesText
+  return text.replace(/\{(\d+)\}/g, (placeholder, index) => args[index] ?? placeholder)
+}
+
+// Texts the sheet shows through `content`, as root properties the sheet reads
+// (content: var(--cs-text-nav-new, 'New')); rewritten when the language changes.
+function skinTextCss() {
+  const keys = ['nav-new', 'nav-scheduled', 'today', 'files', 'not-applied', 'approval-question', 'approval-deny', 'approval-allow-once', 'browser-type-url', 'browser-title', 'browser-hint', 'new-tab', 'composer-commands', 'composer-task']
+  return ':root {\n' + keys.map(key => '  --cs-text-' + key + ': ' + quotedCssString(skinText(key)) + ';').join('\n') + '\n}'
+}
+
+// A double-quoted CSS string: a raw line break (\n, \r, \f) would end the
+// declaration or selector, so it goes in as its escape.
+function quotedCssString(text) {
+  const lineBreakEscapes = { '\n': '\\A ', '\r': '\\D ', '\f': '\\C ' }
+  return '"' + text.replace(/[\\"]/g, '\\$&').replace(/[\n\r\f]/g, lineBreak => lineBreakEscapes[lineBreak]) + '"'
+}
+
+// Runs the listener after Hermes switched language (the skin's texts already follow).
+function onSkinLanguageChange(win, listener) {
+  const onChange = event => { if (event?.detail?.key === 'skin-language') listener() }
+  win.addEventListener(skinSettingsChangedEvent(), onChange)
+  return () => win.removeEventListener(skinSettingsChangedEvent(), onChange)
+}
+
+// Follows Hermes' language: <html lang> is watched, and Hermes' own locale
+// event (newer hosts) is read a frame later, once lang has caught up. A switch
+// rewrites the sheet's texts and tells the skin's settings listeners.
+function installSkinText({ i18n = null, document: doc = globalThis.document, window: win = globalThis.window } = {}) {
+  const style = doc.getElementById('claude-chat-look-text') ?? doc.head.appendChild(Object.assign(doc.createElement('style'), { id: 'claude-chat-look-text' }))
+  let locale = null, lastDir = doc.documentElement.dir || ''
+  const refresh = () => {
+    const currentDir = doc.documentElement.dir || ''
+    const dirChanged = currentDir !== lastDir
+    lastDir = currentDir
+    if (dirChanged && typeof win.dispatchEvent === 'function' && typeof win.Event === 'function') {
+      win.dispatchEvent(new win.Event('resize'))
+    }
+    const current = skinLocale() + '|' + (doc.documentElement.lang || '')
+    if (current === locale) return
+    const switched = locale !== null
+    locale = current
+    style.textContent = skinTextCss()
+    if (switched) announceSkinSettingsChange('skin-language')
+  }
+  refresh()
+  const observer = new win.MutationObserver(refresh)
+  observer.observe(doc.documentElement, { attributes: true, attributeFilter: ['lang', 'dir'] })
+  let frame = 0
+  const stopHermesEvent = typeof i18n?.onLocaleChange === 'function'
+    ? i18n.onLocaleChange(() => { win.cancelAnimationFrame(frame); frame = win.requestAnimationFrame(refresh) })
+    : null
+  return () => {
+    observer.disconnect()
+    win.cancelAnimationFrame(frame)
+    if (typeof stopHermesEvent === 'function') stopHermesEvent()
+    style.remove()
+  }
+}
+
+function hermesLabelAlternatives() {
+  // The language check costs two translations and hot callers run once per
+  // DOM batch: it runs at most once a frame (a switch shows from the next).
+  // The timeline's time moves once a frame; without one it runs every call.
+  const frameTime = globalThis.document?.timeline?.currentTime ?? null
+  // (Two languages can share both probe words; <html lang> tells them apart.)
+  const lang = globalThis.document?.documentElement?.lang || ''
+  const cached = hermesLabelAlternatives.cache
+  if (cached && frameTime !== null && cached.checkedAt === frameTime && cached.lang === lang) return cached
+  const translate = hermesTranslator()
+  let signature = 'untranslated'
+  if (translate) signature = [lang, translatedHermesLabel(translate, 'common.close'), translatedHermesLabel(translate, 'composer.voiceDictation')].join('|')
+  if (cached && cached.signature === signature) { cached.checkedAt = frameTime; cached.lang = lang; return cached }
+  const alternatives = new Map()
+  const englishByLabel = new Map()
+  // A word several English labels translate to (zh's Dismiss and Close) has
+  // no single English one: it stays out of the reverse map.
+  const sharedLabels = new Set()
+  for (const entry of hermesLabelTable()) {
+    const labels = []
+    if (translate) {
+      const found = (entry.keys || []).map(key => translatedHermesLabel(translate, key))
+      if (entry.translated) {
+        try { found.push(entry.translated(translate)) } catch {}
+      }
+      for (const label of found) {
+        if (typeof label === 'string' && label && label !== entry.english && !labels.includes(label)) labels.push(label)
+      }
+    } else if (entry.withoutTranslator) {
+      labels.push(...entry.withoutTranslator)
+    }
+    for (const label of labels) {
+      if (englishByLabel.has(label) && englishByLabel.get(label) !== entry.english) sharedLabels.add(label)
+      englishByLabel.set(label, entry.english)
+    }
+    if (labels.length) alternatives.set(entry.english, labels)
+  }
+  for (const label of sharedLabels) englishByLabel.delete(label)
+  hermesLabelAlternatives.cache = { signature, lang, checkedAt: frameTime, alternatives, englishByLabel, selectors: new Map() }
+  return hermesLabelAlternatives.cache
+}
+
+function localizedLabels(selector) {
+  const state = hermesLabelAlternatives()
+  if (!state.alternatives.size) return selector
+  const known = state.selectors.get(selector)
+  if (known !== undefined) return known
+  const exactLabel = /\[aria-label=(['"])((?:\\.|(?!\1).)*?)\1\]/g
+  const localized = selector.replace(exactLabel, (match, quote, label) => {
+    const extraLabels = state.alternatives.get(label)
+    if (!extraLabels) return match
+    const options = [match]
+    for (const extraLabel of extraLabels) options.push('[aria-label=' + quotedCssString(extraLabel) + ']')
+    return ':is(' + options.join(', ') + ')'
+  })
+  state.selectors.set(selector, localized)
+  return localized
+}
+
+function englishHermesLabel(label) {
+  if (typeof label !== 'string') return label
+  return hermesLabelAlternatives().englishByLabel.get(label) || label
+}
+
+// The words Hermes shows for a key: the English ones, and the active
+// language's when Hermes runs in another one. Function keys take args.
+function hermesTexts(english, key, ...args) {
+  const translate = hermesTranslator()
+  const translated = translate ? translatedHermesLabel(translate, key, ...args) : null
+  return translated && translated !== english ? [english, translated] : [english]
+}
+
+// The argument inside a label Hermes builds from a one-argument key
+// ("Zone options for {0}", with {0} written as \u0000 in the English), in
+// English or the app's language; null when the label is neither.
+function hermesLabelArgument(label, englishTemplate, key) {
+  for (const template of hermesTexts(englishTemplate, key, '\u0000')) {
+    const [before, after = ''] = template.split('\u0000')
+    if (label.length > before.length + after.length && label.startsWith(before) && label.endsWith(after)) return label.slice(before.length, label.length - after.length)
+  }
+  return null
+}
+
+// Root settings have always lived in the plugin's store under their bare key,
+// so they use it whenever the host gives one, even when the localStorage copy
+// (skinStorageReady) failed; without one they fall back to localStorage
+// through the shared helpers, under `${ID}.<key>`.
+function readStoredSetting(key) {
+  if (!pluginStorage) return readSkinStoredText(window, `${ID}.${key}`)
+  try {
+    const value = pluginStorage.get(key, null)
+    return typeof value === 'string' ? value : null
+  } catch { return null }
+}
+function writeSetting(key, value) {
+  if (!pluginStorage) return writeSkinStoredText(window, `${ID}.${key}`, value)
+  try { pluginStorage.set(key, value) } catch { /* not kept; the root still shows it */ }
+}
+// A root setting, or its default when what is stored is not one of its values.
+function readSetting(key, values, fallback) {
+  const value = readStoredSetting(key)
+  return values.includes(value) ? value : fallback
 }
 
 function hermesState(name, fallback) {
@@ -9658,7 +11790,7 @@ const activeProfile = () => hermesState('profile', 'default')
 const activeRuntimeSession = () => hermesState('activeSessionId', '')
 
 // The stored session a route shows (#/<id>), or '' on Hermes' own pages.
-const HERMES_PAGES = new Set(['agents', 'command-center', 'cron', 'new', 'profiles', 'settings', 'starmap'])
+const HERMES_PAGES = new Set(['agents', 'artifacts', 'capabilities', 'command-center', 'cron', 'kanban', 'messaging', 'new', 'profiles', 'session-import', 'settings', 'starmap', 'webhooks'])
 function routeSessionId(hash = window.location.hash) {
   const segment = /^#\/([^/?#]+)/.exec(String(hash ?? ''))?.[1]
   if (!segment) return ''
@@ -9693,6 +11825,13 @@ const PROMPT_KEY_PREFIX = `${ID}:turn:`
 const PROMPT_OPEN_SUFFIX = ':long-user-expanded'
 const PROMPTS_REMEMBERED = 250
 const PROMPT_FOLD_HEIGHT = 4 * 20 + 1
+
+// Four lines at Hermes' chat text scale (the CSS sizes prompt lines by it).
+function promptFoldHeight() {
+  const scale = Number.parseFloat(getComputedStyle(document.documentElement).getPropertyValue('--chat-text-scale'))
+  if (!(scale > 0)) return PROMPT_FOLD_HEIGHT
+  return 4 * 20 * Math.min(Math.max(scale, 0.5), 3) + 1
+}
 
 function promptOpenKey(turn) {
   const prompt = storedPromptId(turn), session = routeSessionId() || activeRuntimeSession()
@@ -9744,14 +11883,14 @@ function promptToggle(turn, prompt) {
   })
   return toggle
 }
-function foldLongPrompt(turn) {
+function foldLongPrompt(turn, foldHeight = promptFoldHeight()) {
   const prompt = turnPrompt(turn)
   if (!prompt) return
   const clamp = prompt.querySelector('.sticky-human-clamp'), holder = clamp?.closest('.composer-human-message')?.parentElement
   if (!holder) { unfoldPrompt(prompt); return }
   const declared = Number.parseFloat(clamp.style.getPropertyValue('--human-msg-full'))
   const height = declared > 0 ? declared : clamp.firstElementChild?.scrollHeight || 0
-  if (height <= PROMPT_FOLD_HEIGHT) { unfoldPrompt(prompt); return }
+  if (height <= foldHeight) { unfoldPrompt(prompt); return }
   setMark(prompt, 'data-claude-long-user', 'true')
   let toggle = holder.querySelector(':scope > [data-claude-user-expand]'), open = prompt.getAttribute('data-claude-user-expanded') === 'true'
   if (!toggle) {
@@ -9843,12 +11982,18 @@ function markComposerParts() {
     for (const section of sections) setMark(section, 'data-claude-task-section', section === tasks && 'true')
     setMark(stack, 'data-claude-has-task-section', Boolean(tasks) && 'true')
   }
-  const banner = [...surface.querySelectorAll('[data-slot="composer-fade"] > div')].find(element => element.matches('.flex.items-center.justify-between.gap-2.rounded-lg.border')
-    && element.querySelectorAll(':scope > div:last-child > button').length === 2)
-  if (banner) setMark(banner, 'data-claude-edit-banner', 'true')
+  for (const composerSurface of document.querySelectorAll('[data-slot="composer-surface"]')) {
+    const banner = [...composerSurface.querySelectorAll('[data-slot="composer-fade"] > div')].find(element => element.matches('.flex.items-center.justify-between.gap-2.rounded-lg.border')
+      && element.querySelectorAll(':scope > div:last-child > button').length === 2)
+    if (banner) setMark(banner, 'data-claude-edit-banner', 'true')
+  }
+  const plusButtonIds = [...document.querySelectorAll('[data-slot="composer-surface"] button:has(> .codicon-add)')].map(button => button.id).filter(Boolean)
   const plusMenu = [...document.querySelectorAll('[data-slot="dropdown-menu-content"][role="menu"]')].find(menu => {
+    // Radix labels the menu by its trigger, so the + menu is found in any language; its items (composer.promptSnippets, composer.files) are the fallback.
+    if (plusButtonIds.includes(menu.getAttribute('aria-labelledby'))) return true
     const words = menu.textContent || ''
-    return /Prompt snippets|Extraits de prompt/i.test(words) && /Files|Fichiers/i.test(words)
+    const shows = (english, key) => hermesTexts(english, key).some(text => words.includes(text))
+    return shows('Prompt snippets', 'composer.promptSnippets') && shows('Files', 'composer.files')
   })
   if (plusMenu) setMark(plusMenu, 'data-claude-context-menu', 'true')
 }
@@ -9860,37 +12005,54 @@ function unmarkComposerParts() {
 const PINNED_PROMPTS_KEY = 'pinned-user-messages'
 const CLEAN_TRANSCRIPT_KEY = 'clean-transcript'
 const CLEAN_TRANSCRIPT_CHANGED = `${ID}:clean-transcript`
+const TRANSCRIPT_STYLE_KEY = 'transcript-style'
 
 const readComposerWidthMode = () => readSetting(COMPOSER_WIDTH_STORAGE_KEY, Object.keys(COMPOSER_WIDTH_MODES), 'claude')
 const readPinnedUserMessagesMode = () => readSetting(PINNED_PROMPTS_KEY, ['hermes', 'off'], 'hermes')
 const readCleanTranscriptMode = () => readSetting(CLEAN_TRANSCRIPT_KEY, ['off', 'on'], 'off')
+const readTranscriptStyleMode = () => readSetting(TRANSCRIPT_STYLE_KEY, ['default', 'terminal'], 'default')
 function showSettingsOnRoot() {
   const root = document.documentElement
   root.setAttribute('data-claude-composer-width', readComposerWidthMode())
   root.setAttribute('data-claude-pinned-user-messages', readPinnedUserMessagesMode())
   root.setAttribute('data-claude-clean-transcript', readCleanTranscriptMode())
+  root.setAttribute('data-claude-transcript-style', readTranscriptStyleMode())
 }
+// Each setter shows the chosen value on the root even when the store refused
+// the write, so the window never keeps the old look.
 function setComposerWidthMode(mode) {
-  pluginStorage?.set(COMPOSER_WIDTH_STORAGE_KEY, typeof mode === 'string' && Object.hasOwn(COMPOSER_WIDTH_MODES, mode) ? mode : 'claude')
-  showSettingsOnRoot()
+  const widthMode = typeof mode === 'string' && Object.hasOwn(COMPOSER_WIDTH_MODES, mode) ? mode : 'claude'
+  writeSetting(COMPOSER_WIDTH_STORAGE_KEY, widthMode)
+  document.documentElement.setAttribute('data-claude-composer-width', widthMode)
   window.requestAnimationFrame(markComposerParts)
+  announceSkinSettingsChange(COMPOSER_WIDTH_STORAGE_KEY)
 }
 function setPinnedUserMessagesMode(mode) {
-  pluginStorage?.set(PINNED_PROMPTS_KEY, mode === 'off' ? 'off' : 'hermes')
-  showSettingsOnRoot()
+  const pinnedMode = mode === 'off' ? 'off' : 'hermes'
+  writeSetting(PINNED_PROMPTS_KEY, pinnedMode)
+  document.documentElement.setAttribute('data-claude-pinned-user-messages', pinnedMode)
+  announceSkinSettingsChange(PINNED_PROMPTS_KEY)
 }
 function setCleanTranscriptMode(mode) {
-  pluginStorage?.set(CLEAN_TRANSCRIPT_KEY, mode === 'on' ? 'on' : 'off')
-  showSettingsOnRoot()
+  const cleanMode = mode === 'on' ? 'on' : 'off'
+  writeSetting(CLEAN_TRANSCRIPT_KEY, cleanMode)
+  document.documentElement.setAttribute('data-claude-clean-transcript', cleanMode)
   window.dispatchEvent(new window.Event(CLEAN_TRANSCRIPT_CHANGED))
+  announceSkinSettingsChange(CLEAN_TRANSCRIPT_KEY)
+}
+function setTranscriptStyleMode(mode) {
+  const styleMode = mode === 'terminal' ? 'terminal' : 'default'
+  writeSetting(TRANSCRIPT_STYLE_KEY, styleMode)
+  document.documentElement.setAttribute('data-claude-transcript-style', styleMode)
+  announceSkinSettingsChange(TRANSCRIPT_STYLE_KEY)
 }
 
-// The season's scene, with its holidays in it, each from a week ahead as the
+// The greeting's season, with its holidays in it, each from a week ahead as the
 // shops dress for it: Halloween (24–31 Oct) inside autumn; Christmas (17–26
 // Dec) and New Year's Eve (30 Dec – 1 Jan) inside winter, which shows between
 // and after them. Spring from March, summer from June, autumn from September,
 // winter from December.
-function seasonalAsciiScene(date = new Date()) {
+function greetingSeason(date = new Date()) {
   const month = date.getMonth() + 1, day = date.getDate()
   if (month === 10 && day >= 24) return 'halloween'
   if (month === 12 && day >= 17 && day <= 26) return 'christmas'
@@ -9898,125 +12060,116 @@ function seasonalAsciiScene(date = new Date()) {
   return month <= 2 || month === 12 ? 'winter' : month <= 5 ? 'spring' : month <= 8 ? 'summer' : 'autumn'
 }
 
-const asciiBackdropScene = (mode, date) => mode === 'auto' ? seasonalAsciiScene(date) : ASCII_BACKDROP_MODES[mode].scene
-
-// "Seasonal · Halloween" while the calendar picks; the scene's own name otherwise.
-function asciiBackdropLabel(mode = readAsciiBackdropMode(), date) {
-  if (mode !== 'auto') return ASCII_BACKDROP_MODES[mode].label
-  const scene = seasonalAsciiScene(date)
-  return `Seasonal · ${Object.values(ASCII_BACKDROP_MODES).find(entry => entry.scene === scene).label}`
-}
-
 // The new conversation's greeting, drawn afresh for every one: the time of
-// day, the season and its holidays (the backdrop's calendar), or a plain
+// day, the season and its holidays, or a plain
 // one, with the name set in "Claude Skin: Your name" when there is one. Hermes
 // knows no user name, so it is the skin's own setting, kept on this computer.
 const GREETING_NAME_STORAGE_KEY = 'greeting-name'
-const CLAUDE_GREETINGS = {
-  plain: ['What’s up next{name}?', 'Where should we start{name}?', 'What are we building{name}?', 'How can I help{name}?', 'Ready when you are{name}'],
-  morning: ['Good morning{name}', 'Morning{name}. Coffee and a plan?'],
-  afternoon: ['Good afternoon{name}', 'Afternoon{name}. What’s on the list?'],
-  evening: ['Good evening{name}', 'Evening session{name}?'],
-  night: ['Up late{name}?', 'Burning the midnight oil{name}?'],
-  spring: ['Fresh start{name}?', 'Something new to grow{name}?'],
-  summer: ['Sunny day for shipping{name}?', 'What’s cooking this summer{name}?'],
-  autumn: ['Cozy coding weather{name}', 'What shall we harvest today{name}?'],
-  winter: ['Warm up with a task{name}?', 'Snowed in with a project{name}?'],
-  halloween: ['Something spooky to build{name}?', 'Trick or treat{name}?'],
-  christmas: ['Happy holidays{name}', 'What’s on the wish list{name}?'],
-  newyear: ['One more before midnight{name}?', 'Happy New Year{name}! What’s first?']
-}
+// How many lines each pool has; the lines are skinText's 'greet-<pool>-<n>'.
+const CLAUDE_GREETINGS = { plain: 5, morning: 2, afternoon: 2, evening: 2, night: 2, spring: 2, summer: 2, autumn: 2, winter: 2, halloween: 2, christmas: 2, newyear: 2 }
 
 function readGreetingName() {
-  try {
-    const name = pluginStorage?.get(GREETING_NAME_STORAGE_KEY, '')
-    return typeof name === 'string' ? name.trim().slice(0, 40) : ''
-  } catch {
-    return ''
-  }
+  const name = readStoredSetting(GREETING_NAME_STORAGE_KEY)
+  return typeof name === 'string' ? name.trim().slice(0, 40) : ''
 }
 
 // Holidays lead in their week; otherwise the plain lines lead, then the
 // time of day, then the season.
 function claudeLandingGreeting(date = new Date(), name = readGreetingName(), roll = Math.random()) {
-  const hour = date.getHours(), season = seasonalAsciiScene(date)
+  const hour = date.getHours(), season = greetingSeason(date)
   const time = hour >= 5 && hour < 12 ? 'morning' : hour < 18 && hour >= 12 ? 'afternoon' : hour >= 18 && hour < 23 ? 'evening' : 'night'
   const holiday = ['halloween', 'christmas', 'newyear'].includes(season)
   const pool = holiday
     ? (roll < 0.45 ? season : roll < 0.7 ? time : 'plain')
     : (roll < 0.5 ? 'plain' : roll < 0.8 ? time : season)
-  const lines = CLAUDE_GREETINGS[pool]
-  return lines[Math.floor((roll * 997) % 1 * lines.length)].replace('{name}', name ? `, ${name}` : '')
+  const line = Math.floor((roll * 997) % 1 * CLAUDE_GREETINGS[pool])
+  return skinText(`greet-${pool}-${line}`, name ? skinText('name-separator') + name : '')
 }
 
 function setGreetingName(name) {
-  pluginStorage?.set(GREETING_NAME_STORAGE_KEY, String(name || '').trim().slice(0, 40))
+  writeSetting(GREETING_NAME_STORAGE_KEY, String(name || '').trim().slice(0, 40))
   for (const title of document.querySelectorAll('[data-claude-landing] h1')) title.textContent = claudeLandingGreeting()
+  announceSkinSettingsChange(GREETING_NAME_STORAGE_KEY)
 }
+
+let closeGreetingNameDialog = null
 
 // A small card for the name: Enter or Save keeps it, Clear removes it,
 // Escape or a click outside leaves it as it was.
 function openGreetingNameDialog(doc = document) {
+  closeGreetingNameDialog?.()
   doc.querySelector('[data-claude-name-dialog]')?.remove()
   const root = doc.createElement('div')
   root.dataset.claudeNameDialog = ''
   root.setAttribute('role', 'dialog')
-  root.setAttribute('aria-label', 'Your name')
+  root.setAttribute('aria-label', skinText('your-name'))
+  root.setAttribute('aria-modal', 'true')
+  const focusBeforeOpen = doc.activeElement
   const card = doc.createElement('form')
   const title = doc.createElement('h2')
-  title.textContent = 'Your name'
+  title.textContent = skinText('your-name')
   const hint = doc.createElement('p')
-  hint.textContent = 'The greeting on a new conversation uses it. It stays on this computer.'
+  hint.textContent = skinText('your-name-hint')
   const input = doc.createElement('input')
   input.type = 'text'
   input.maxLength = 40
-  input.placeholder = 'Name'
+  input.placeholder = skinText('name')
   input.value = readGreetingName()
   const actions = doc.createElement('div')
   const clear = doc.createElement('button')
   clear.type = 'button'
-  clear.textContent = 'Clear'
+  clear.textContent = skinText('clear')
   const save = doc.createElement('button')
   save.type = 'submit'
-  save.textContent = 'Save'
+  save.textContent = skinText('save')
   save.dataset.primary = ''
   actions.append(clear, save)
   card.append(title, hint, input, actions)
   root.append(card)
-  const close = () => { root.remove(); doc.removeEventListener('keydown', onKey, true) }
-  const onKey = event => { if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); close() } }
+  const close = () => {
+    root.remove()
+    doc.removeEventListener('keydown', onKey, true)
+    if (closeGreetingNameDialog === close) closeGreetingNameDialog = null
+    if (focusBeforeOpen?.isConnected) focusBeforeOpen.focus({ preventScroll: true })
+  }
+  const focusableControls = [input, clear, save]
+  const onKey = event => {
+    if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); close(); return }
+    if (event.key !== 'Tab') return
+    // Tab and Shift+Tab cycle inside the card, as in a modal dialog.
+    const position = focusableControls.indexOf(doc.activeElement)
+    const step = event.shiftKey ? -1 : 1
+    const next = position < 0 ? (event.shiftKey ? focusableControls.length - 1 : 0) : (position + step + focusableControls.length) % focusableControls.length
+    event.preventDefault()
+    focusableControls[next].focus()
+  }
   card.addEventListener('submit', event => { event.preventDefault(); setGreetingName(input.value); close() })
   clear.addEventListener('click', () => { setGreetingName(''); close() })
   root.addEventListener('pointerdown', event => { if (event.target === root) close() })
   doc.addEventListener('keydown', onKey, true)
   doc.body.append(root)
+  closeGreetingNameDialog = close
   input.focus()
   input.select()
   return close
 }
 
-// The calendar picks the scene unless the palette picked one or off.
-// The root attributes are what the backdrop runtime watches.
+// The root attribute is what the backdrop runtime watches.
 function readAsciiBackdropMode() {
-  try {
-    const mode = pluginStorage?.get(ASCII_BACKDROP_STORAGE_KEY, 'auto')
-    return typeof mode === 'string' && Object.hasOwn(ASCII_BACKDROP_MODES, mode) ? mode : 'auto'
-  } catch {
-    return 'auto'
-  }
+  return readSetting(ASCII_BACKDROP_STORAGE_KEY, ['on', 'off'], 'on')
 }
 
-function syncAsciiBackdropRoot(date) {
-  const mode = readAsciiBackdropMode(), scene = asciiBackdropScene(mode, date), root = document.documentElement
-  if (root.getAttribute('data-claude-ascii-glyphs') !== (scene ? 'on' : 'off')) root.setAttribute('data-claude-ascii-glyphs', scene ? 'on' : 'off')
-  if (!scene) root.removeAttribute('data-claude-ascii-scene')
-  else if (root.getAttribute('data-claude-ascii-scene') !== scene) root.setAttribute('data-claude-ascii-scene', scene)
-  return mode
+function syncAsciiBackdropRoot() {
+  const mode = readAsciiBackdropMode()
+  const root = document.documentElement
+  if (root.getAttribute('data-claude-ascii-glyphs') !== mode) root.setAttribute('data-claude-ascii-glyphs', mode)
 }
 
 function setAsciiBackdropMode(mode) {
-  pluginStorage?.set(ASCII_BACKDROP_STORAGE_KEY, Object.hasOwn(ASCII_BACKDROP_MODES, mode) ? mode : 'auto')
-  syncAsciiBackdropRoot()
+  const backdropMode = mode === 'off' ? 'off' : 'on'
+  writeSetting(ASCII_BACKDROP_STORAGE_KEY, backdropMode)
+  document.documentElement.setAttribute('data-claude-ascii-glyphs', backdropMode)
+  announceSkinSettingsChange(ASCII_BACKDROP_STORAGE_KEY)
 }
 
 // ── Clean transcript ────────────────────────────────────────────────────────
@@ -10028,8 +12181,8 @@ function setAsciiBackdropMode(mode) {
 // questions and approvals stay.
 const ASSISTANT_BUBBLE = '[data-role="assistant"][data-slot="aui_assistant-message-root"]'
 const TURN_IS_LIVE = ['[data-role="assistant"][data-streaming="true"]', '[role="status"]', '[data-slot="tool-approval-inline"]', '[data-slot="clarify-inline"]',
-  '[data-slot="mcp-setup-inline"]', '[data-slot="connector-card"]', '[data-connector-offer]'].join(', ')
-const ASKS_THE_USER = ['[data-slot="clarify-inline"]', '[data-slot="mcp-setup-inline"]', '[data-slot="connector-card"]', '[data-connector-offer]']
+  '[data-slot="mcp-setup-inline"]', '[data-slot="connector-card"]', '[data-slot="connector-row-card"]', '[data-slot="mcp-launch-target"]', '[data-connector-offer]'].join(', ')
+const ASKS_THE_USER = ['[data-slot="clarify-inline"]', '[data-slot="mcp-setup-inline"]', '[data-slot="connector-card"]', '[data-slot="connector-row-card"]', '[data-slot="mcp-launch-target"]', '[data-connector-offer]']
 const KEEP_BUBBLE = ['[data-slot="aui_generated-image"]', '[data-slot="aui_artifact-card"]', ...ASKS_THE_USER, '[data-slot="tool-approval-inline"]', '[data-slot="tool-approval-card"]', '[role="alert"]'].join(', ')
 const KEEP_PART = ['[data-slot="aui_generated-image"]', '[data-slot="aui_artifact-card"]', '[data-slot="aui_markdown-alert"]', '[data-slot="aui_zoomable-image"]', '[role="alert"]', 'img', 'audio', 'video'].join(', ')
 const BUBBLE_HAS_SOMETHING = ['[data-slot="tool-block"]', '[data-slot="aui_thinking-disclosure"]', '[data-slot="aui_generated-image"]', '[data-slot="aui_artifact-card"]',
@@ -10051,18 +12204,34 @@ function unsettleCleanTurns(scope = document) {
   }
 }
 function settleCleanTurn(turn, awaitingApproval) {
-  unsettleCleanTurns(turn)
-  if (document.documentElement.getAttribute('data-claude-clean-transcript') !== 'on') return
-  if (turn === awaitingApproval || turn.querySelector(TURN_IS_LIVE)) return
+  if (document.documentElement.getAttribute('data-claude-clean-transcript') !== 'on') {
+    if (turn.hasAttribute('data-claude-clean-settled')) unsettleCleanTurns(turn)
+    return
+  }
+  // Only the marks that change are written: each pass would otherwise take
+  // every mark off the turn and set it again, restyling it twice.
+  const wanted = cleanTurnMarks(turn, awaitingApproval)
+  setMark(turn, 'data-claude-clean-settled', Boolean(wanted) && 'true')
+  const interim = wanted?.interim ?? new Set(), interimParts = wanted?.interimParts ?? new Set()
+  for (const part of turn.querySelectorAll('[data-claude-clean-interim], [data-claude-clean-interim-part]')) {
+    if (!interim.has(part)) part.removeAttribute('data-claude-clean-interim')
+    if (!interimParts.has(part)) part.removeAttribute('data-claude-clean-interim-part')
+  }
+  for (const bubble of interim) setMark(bubble, 'data-claude-clean-interim', 'true')
+  for (const part of interimParts) setMark(part, 'data-claude-clean-interim-part', 'true')
+}
+// The clean marks a finished turn should carry, or null while it is not one.
+function cleanTurnMarks(turn, awaitingApproval) {
+  if (turn === awaitingApproval || turn.querySelector(TURN_IS_LIVE)) return null
   const bubbles = [...turn.querySelectorAll(ASSISTANT_BUBBLE)].filter(bubble => bubble.closest(TURN) === turn)
   const last = bubbles.findLastIndex(bubble => bubble.querySelector('[data-slot="aui_msg-actions"]'))
-  if (last < 0) return
+  if (last < 0) return null
   // An empty bubble after the final is a renderer leftover; anything in one
   // means the final is not certain, and the turn stays whole.
   const said = bubble => Boolean(bubble.textContent.trim()) || Boolean(bubble.querySelector(BUBBLE_HAS_SOMETHING))
-  if (bubbles.slice(last + 1).some(said)) return
-  turn.setAttribute('data-claude-clean-settled', 'true')
-  for (const bubble of bubbles.slice(0, last)) if (!bubble.querySelector(KEEP_BUBBLE)) bubble.setAttribute('data-claude-clean-interim', 'true')
+  if (bubbles.slice(last + 1).some(said)) return null
+  const interim = new Set(), interimParts = new Set()
+  for (const bubble of bubbles.slice(0, last)) if (!bubble.querySelector(KEEP_BUBBLE)) interim.add(bubble)
   // Loaded history folds a turn's bubbles into one message of several text
   // parts: the last part is the answer, the earlier ones (and the timestamp
   // before each) go.
@@ -10070,9 +12239,10 @@ function settleCleanTurn(turn, awaitingApproval) {
   const parts = content ? [...content.children].filter(child => child.matches('.aui-md')) : []
   for (const part of parts.slice(0, -1)) {
     if (part.querySelector(KEEP_PART)) continue
-    part.setAttribute('data-claude-clean-interim-part', 'true')
-    if (part.previousElementSibling?.matches('[data-slot="timeline-timestamp"]')) part.previousElementSibling.setAttribute('data-claude-clean-interim-part', 'true')
+    interimParts.add(part)
+    if (part.previousElementSibling?.matches('[data-slot="timeline-timestamp"]')) interimParts.add(part.previousElementSibling)
   }
+  return { interim, interimParts }
 }
 
 // What a mutation brought in, as far as turns go.
@@ -10171,8 +12341,8 @@ function installHistoryPreviews() {
     surface.appendChild(card)
     rail.setAttribute('data-claude-history-rail', '')
 
-    let ticks = [], labels = '', current = null, closing = 0, generation = 0, stored = null
-    let wave = { frame: 0, y: 0, track: null }, arrowing = false
+    let ticks = [], labels = '', current = null, closing = 0, generation = 0, stored = null, promptsOnScreen = null
+    let wave ={ frame: 0, y: 0, track: null }, arrowing = false
     // Every tick has the same height and pitch; measured once, before writing.
     const measureTrack = () => {
       if (wave.track || !ticks.length) return wave.track
@@ -10198,6 +12368,8 @@ function installHistoryPreviews() {
     const close = (settle = true) => {
       generation++
       stopClosing()
+      // Opening the next tick closes this one unsettled: the prompts read stay.
+      if (settle) promptsOnScreen = null
       window.cancelAnimationFrame(wave.frame)
       wave = { frame: 0, y: 0, track: null }
       if (current) {
@@ -10243,12 +12415,20 @@ function installHistoryPreviews() {
     }
     // The turn on screen for a tick, if the prompts shown line up exactly with
     // the end of the rail; a duplicated prompt is never matched by its text.
-    const turnOnScreen = tick => {
-      const prompts = [...surface.querySelectorAll('[data-slot="aui_thread-viewport"] [data-slot="aui_user-message-root"]')]
+    // The prompts on screen with their tick labels, read once while the card
+    // stays open (the pointer crosses many ticks); a real close drops them.
+    const readPromptsOnScreen = () => {
+      if (promptsOnScreen?.every(({ prompt }) => prompt.isConnected)) return promptsOnScreen
+      promptsOnScreen = [...surface.querySelectorAll('[data-slot="aui_thread-viewport"] [data-slot="aui_user-message-root"]')]
         .map(prompt => ({ prompt, text: prompt.querySelector('[data-slot="aui_user-message-text"]')?.textContent || '' }))
         .filter(({ text }) => text.trim() && !BACKGROUND_NOTE.test(text.trim()))
+        .map(entry => ({ ...entry, label: tickLabelFor(entry.text) }))
+      return promptsOnScreen
+    }
+    const turnOnScreen = tick => {
+      const prompts = readPromptsOnScreen()
       const offset = ticks.length - prompts.length
-      if (offset < 0 || prompts.some(({ text }, index) => tickLabelFor(text) !== ticks[offset + index].getAttribute('aria-label'))) return null
+      if (offset < 0 || prompts.some(({ label }, index) => label !== ticks[offset + index].getAttribute('aria-label'))) return null
       const match = prompts[ticks.indexOf(tick) - offset]
       return match && { text: match.text, turn: match.prompt.closest(TURN) }
     }
@@ -10267,7 +12447,15 @@ function installHistoryPreviews() {
       const scope = () => JSON.stringify([activeRuntimeSession(), activeProfile(), routeSessionId(), labels])
       const asked = scope(), at = generation
       if (stored?.scope !== asked || Date.now() - stored.time > 20_000) {
-        stored = { scope: asked, time: Date.now(), turns: Promise.resolve().then(() => host.request('session.history', { session_id: session })).then(reply => storedTurns(reply?.messages)) }
+        const request = { scope: asked, time: Date.now(), turns: null }
+        request.turns = Promise.resolve()
+          .then(() => host.request('session.history', { session_id: session }))
+          .then(reply => storedTurns(reply?.messages))
+          .catch(error => {
+            if (stored === request) stored = null
+            throw error
+          })
+        stored = request
       }
       stored.turns.then(turns => {
         if (at !== generation || current !== tick || !rail.isConnected || card.hidden || scope() !== asked) return
@@ -10352,7 +12540,8 @@ function installHistoryPreviews() {
     })
     resized.observe(surface)
     rails.set(rail, {
-      surface, close, reread,
+      surface, close,
+      reread() { promptsOnScreen = null; reread() },
       forget() { close(); stored = null },
       detach() {
         close(); stored = null; resized.disconnect()
@@ -10388,6 +12577,7 @@ function installHistoryPreviews() {
   return {
     observe(records) {
       let tips = false
+      const touchedRails = new Set()
       for (const record of records) {
         if (record.type === 'childList') for (const node of record.addedNodes) {
           if (!(node instanceof Element)) continue
@@ -10396,7 +12586,11 @@ function installHistoryPreviews() {
           tips ||= node.matches(TIP) || Boolean(node.firstElementChild && node.querySelector(TIP))
         }
         const rail = record.target.closest?.(RAIL)
-        if (rail) { attach(rail); rails.get(rail)?.reread() }
+        if (rail) touchedRails.add(rail)
+      }
+      for (const rail of touchedRails) {
+        attach(rail)
+        rails.get(rail)?.reread()
       }
       if (tips) markRailTips()
       for (const [rail, controller] of rails) if (!rail.isConnected || rail.closest('[data-session-anchor]') !== controller.surface) { controller.detach(); rails.delete(rail) }
@@ -10511,8 +12705,13 @@ function createVoiceLane(stopped) {
       if (reducedMotion.matches) return
       row.setAttribute('data-claude-playback-enter', 'true')
       let timer = 0
-      const done = () => { cancel(timer); row.removeAttribute('data-claude-playback-enter') }
-      row.addEventListener('animationend', done, { once: true })
+      const done = () => {
+        cancel(timer)
+        row.removeEventListener('animationend', onOwnAnimationEnd)
+        row.removeAttribute('data-claude-playback-enter')
+      }
+      const onOwnAnimationEnd = event => { if (event.target === row) done() }
+      row.addEventListener('animationend', onOwnAnimationEnd)
       timer = after(VOICE_SLIDE_MS + 80, done)
     },
     left(row, parent, next) {
@@ -10523,13 +12722,15 @@ function createVoiceLane(stopped) {
       placeLane(dockOf(parent))
       const drop = () => {
         pending.forEach(cancel)
+        ghost.removeEventListener('animationend', onOwnAnimationEnd)
         delete ghost.claudeDropGhost
         const dock = dockOf(ghost)
         ghost.remove()
         placeLane(dock)
       }
       ghost.claudeDropGhost = drop
-      ghost.addEventListener('animationend', drop, { once: true })
+      const onOwnAnimationEnd = event => { if (event.target === ghost) drop() }
+      ghost.addEventListener('animationend', onOwnAnimationEnd)
       pending.add(after(VOICE_LINGER_MS, () => {
         if (reducedMotion.matches) { drop(); return }
         // The slide starts from a frame already painted; a zero timeout gets
@@ -10567,8 +12768,26 @@ function createVoiceLane(stopped) {
 // Each thread's newest turn is marked while the thread sits at its bottom
 // (within 48px), so the CSS can treat the turn being written apart. A scroll
 // drops the mark at once; it is judged again 120ms after the scroll stops.
-function createLiveTails(stopped) {
+// A change in a thread content's width (a sidebar toggle, a pane drag, not
+// only a window resize) calls widthChanged.
+function createLiveTails(stopped, widthChanged) {
   const threads = new Map()
+  const contentWidths = new WeakMap()
+  const contentResizes = typeof ResizeObserver === 'function' ? new ResizeObserver(entries => {
+    let changed = false
+    for (const entry of entries) {
+      const lastWidth = contentWidths.get(entry.target)
+      contentWidths.set(entry.target, entry.contentRect.width)
+      if (lastWidth !== undefined && lastWidth !== entry.contentRect.width) changed = true
+    }
+    if (changed && !stopped()) widthChanged()
+  }) : null
+  const watchContent = (tail, content) => {
+    if (content === tail.content) return
+    if (tail.content) contentResizes?.unobserve(tail.content)
+    tail.content = content
+    if (content) contentResizes?.observe(content)
+  }
   const judge = (viewport, tail) => {
     tail.timer = 0
     if (!viewport.isConnected || !tail.turn?.isConnected) return
@@ -10592,6 +12811,7 @@ function createLiveTails(stopped) {
     window.clearTimeout(tail.timer)
     viewport.removeEventListener('scroll', tail.scrolled)
     tail.turn?.removeAttribute('data-claude-live-tail')
+    watchContent(tail, null)
     threads.delete(viewport)
   }
   // The thread content's child holding its last turn that has a prompt id;
@@ -10609,7 +12829,9 @@ function createLiveTails(stopped) {
       for (const [viewport, tail] of threads) if (!viewports.has(viewport)) unfollow(viewport, tail)
       for (const viewport of viewports) {
         const tail = threads.get(viewport) ?? follow(viewport)
-        const turn = newestTurnBlock(viewport.querySelector('[data-slot="aui_thread-content"]'))
+        const content = viewport.querySelector('[data-slot="aui_thread-content"]')
+        watchContent(tail, content)
+        const turn = newestTurnBlock(content)
         if (turn !== tail.turn) {
           tail.turn?.removeAttribute('data-claude-live-tail')
           tail.turn = turn
@@ -10619,7 +12841,7 @@ function createLiveTails(stopped) {
         tail.timer = window.setTimeout(() => judge(viewport, tail), 0)
       }
     },
-    cleanup() { threads.forEach((tail, viewport) => unfollow(viewport, tail)) }
+    cleanup() { threads.forEach((tail, viewport) => unfollow(viewport, tail)); contentResizes?.disconnect() }
   }
 }
 
@@ -10641,8 +12863,8 @@ const TRANSCRIPT_SIGNALS = [
   '[data-slot="composer-root"]', '[data-session-anchor]'
 ].join(', ')
 const signals = node => node instanceof Element && (node.matches(TRANSCRIPT_SIGNALS) || Boolean(node.firstElementChild && node.querySelector(TRANSCRIPT_SIGNALS)))
-const COMPOSER_NOT_EDITOR = '[data-slot="composer-dock"]:not([data-slot="composer-rich-input"]), [data-slot="composer-root"]:not([data-slot="composer-rich-input"])'
-const reachesComposer = node => Boolean(node?.closest?.(COMPOSER_NOT_EDITOR) || node?.matches?.('[data-slot="dropdown-menu-content"][role="menu"]')
+const COMPOSER_PARTS = '[data-slot="composer-dock"], [data-slot="composer-root"]'
+const reachesComposer = node => Boolean(node?.closest?.(COMPOSER_PARTS) || node?.matches?.('[data-slot="dropdown-menu-content"][role="menu"]')
   || (node?.firstElementChild && node.querySelector('[data-slot="dropdown-menu-content"][role="menu"], [data-slot="composer-dock"]')))
 
 function installTranscriptRuntime(afterLastCleanup = null) {
@@ -10650,7 +12872,7 @@ function installTranscriptRuntime(afterLastCleanup = null) {
   if (previous) { window.clearTimeout(previous.timer); delete window[RUNTIME_HANDOFF_KEY] }
   let stopped = false
   const isStopped = () => stopped
-  const previews = installHistoryPreviews(), overflow = watchComposerOverflow(), voice = createVoiceLane(isStopped), tails = createLiveTails(isStopped)
+  const previews = installHistoryPreviews(), overflow = watchComposerOverflow(), voice = createVoiceLane(isStopped), tails = createLiveTails(isStopped, () => resized())
 
   const turnsDue = new Set(), promptsDue = new Set()
   let everyTurn = true, everyPrompt = false, composerDue = true, frame = 0, slice = 0, sliceIsIdle = false
@@ -10666,11 +12888,12 @@ function installTranscriptRuntime(afterLastCleanup = null) {
     const approval = turnsDue.size && document.documentElement.getAttribute('data-claude-clean-transcript') === 'on' ? turnAwaitingApproval() : null
     let done = 0
     const room = () => done < TURNS_PER_SLICE && (done === 0 || deadline.timeRemaining() > 1)
+    const foldHeight = promptFoldHeight()
     for (const turn of turnsDue) {
       if (!room()) break
       turnsDue.delete(turn); promptsDue.delete(turn)
       if (!turn.isConnected) continue
-      hideImageNotes(turn); foldLongPrompt(turn); settleCleanTurn(turn, approval)
+      hideImageNotes(turn); foldLongPrompt(turn, foldHeight); settleCleanTurn(turn, approval)
       done++
     }
     // A resize only moves the folds: the notes and the clean state stay.
@@ -10678,7 +12901,7 @@ function installTranscriptRuntime(afterLastCleanup = null) {
       if (!room()) break
       promptsDue.delete(turn)
       if (!turn.isConnected) continue
-      foldLongPrompt(turn)
+      foldLongPrompt(turn, foldHeight)
       done++
     }
     if (turnsDue.size || promptsDue.size) planSlice()
@@ -10781,13 +13004,16 @@ function installTranscriptRuntime(afterLastCleanup = null) {
 
 // ── Titlebar bands ──────────────────────────────────────────────────────────
 // Hermes' titlebar clusters (the toggles at the window's edges) are centred
-// on the header band under them, which the skin makes 36px. Each cluster
-// gets --cs-titlebar-offset, the shift that centres it. The sidebar's
+// on the header band under them, which the skin makes one bar high. Each
+// cluster gets --cs-titlebar-offset, the shift that centres it. The sidebar's
 // toggle keeps the sidebar's band while the sidebar is folded (Hermes then
 // drops that header), so it does not move as the sidebar folds and opens.
 function installTitlebarAlignment() {
+  const HEADER_HAIRLINE_HEIGHT = 1
+  const DEFAULT_BAR_HEIGHT = 45
+  const currentBarHeight = () => Number.parseFloat(getComputedStyle(document.documentElement).getPropertyValue('--cs-bar-height')) || DEFAULT_BAR_HEIGHT
   const watched = new Set(), shifted = new Set()
-  let frame = 0, stopped = false, sidebarBand = null
+  let frame = 0, stopped = false, sidebarBand = null, toolsRow = null
   const unshift = cluster => {
     cluster.style.removeProperty('--cs-titlebar-offset')
     cluster.removeAttribute('data-claude-titlebar-aligned')
@@ -10795,20 +13021,35 @@ function installTitlebarAlignment() {
   }
   const bandUnder = (cluster, box, headers) => {
     const centre = box.left + box.width / 2
+    const windowBand = { top: 0, height: currentBarHeight() * box.height / (cluster.offsetHeight || box.height || 1) }
     if (cluster.dataset.titlebarCluster === 'left') {
       const own = headers.find(header => header.parentElement.dataset.treeGroup === 'grp-sessions')?.getBoundingClientRect()
       if (own?.width > 0 && own.height > 0) sidebarBand = { top: own.top, height: own.height }
-      // (Folded from the start: the band it would have, 36px at the top.)
-      if (document.documentElement.hasAttribute('data-claude-sidebar-folded')) return sidebarBand ?? { top: 0, height: 36 * box.height / (cluster.offsetHeight || box.height || 1) }
+      // (Folded from the start: the band it would have, one bar high at the top.)
+      if (document.documentElement.hasAttribute('data-claude-sidebar-folded')) return sidebarBand ?? windowBand
     }
-    return headers.map(header => [header, header.getBoundingClientRect()])
-      .find(([header, rect]) => rect.width > 0 && rect.height > 0 && centre >= rect.left && centre <= rect.right && getComputedStyle(header).visibility !== 'hidden')?.[1] ?? null
+    const topHeader = headers.map(header => [header, header.getBoundingClientRect()])
+      .find(([header, rect]) => rect.width > 0 && rect.height > 0 && rect.top < windowBand.height / 2 && centre >= rect.left && centre <= rect.right && getComputedStyle(header).visibility !== 'hidden')?.[1]
+    return topHeader ?? (cluster.dataset.titlebarCluster === 'right' ? windowBand : null)
   }
   const align = () => {
     frame = 0
     if (stopped) return
     const clusters = [...document.querySelectorAll('[data-titlebar-cluster]')], headers = [...document.querySelectorAll('[data-window-top] > [data-panel-header]')]
-    const present = new Set([...clusters, ...headers])
+    // Plugins' titlebar tools (titleBar.tools) are a row of their own, which
+    // Hermes places from its own button count, so the skin's wider right
+    // cluster would cover it. It is the cluster's unmarked sibling with the
+    // same (translated) label; the CSS keeps it just left of the cluster.
+    const rightCluster = clusters.find(cluster => cluster.dataset.titlebarCluster === 'right')
+    const label = rightCluster?.getAttribute('aria-label')
+    const tools = label ? [...rightCluster.parentElement.children].find(node => node !== rightCluster && !node.hasAttribute('data-titlebar-cluster') && node.getAttribute('aria-label') === label) ?? null : null
+    if (tools !== toolsRow) {
+      toolsRow?.removeAttribute('data-claude-titlebar-tools')
+      toolsRow?.style.removeProperty('--cs-titlebar-tools-top')
+      tools?.setAttribute('data-claude-titlebar-tools', '')
+      toolsRow = tools
+    }
+    const present = new Set([...clusters, ...headers, ...(tools ? [tools] : [])])
     for (const element of watched) if (!present.has(element)) { sizes.unobserve(element); watched.delete(element) }
     for (const element of present) if (!watched.has(element)) { sizes.observe(element); watched.add(element) }
     for (const cluster of shifted) if (!clusters.includes(cluster)) unshift(cluster)
@@ -10817,14 +13058,19 @@ function installTitlebarAlignment() {
       const box = cluster.getBoundingClientRect(), band = box.width && box.height && document.documentElement.dataset.claudeChatLook === 'true' ? bandUnder(cluster, box, headers) : null
       if (!band) return [cluster, null, 0]
       const scale = box.height / cluster.offsetHeight, before = Number.parseFloat(cluster.style.getPropertyValue('--cs-titlebar-offset')) || 0
-      return [cluster, Math.round((before + (band.top + band.height / 2 - box.top - box.height / 2) / scale) * 100) / 100, before]
+      const bandCentre = band.top + (band.height - HEADER_HAIRLINE_HEIGHT * scale) / 2
+      return [cluster, Math.round((before + (bandCentre - box.top - box.height / 2) / scale) * 100) / 100, before]
     })
-    // Where the right controls begin: the panes' drag band stops there.
-    const right = clusters.find(cluster => cluster.dataset.titlebarCluster === 'right')?.getBoundingClientRect()
+    // Where the right controls begin: the plugin tools row sits left of
+    // there, and the panes' drag band stops before both.
+    const right = rightCluster?.getBoundingClientRect(), row = tools?.getBoundingClientRect()
     const start = right?.width > 0 ? `${Math.floor(right.left)}px` : null
-    if (document.documentElement.style.getPropertyValue('--cs-right-controls-start') !== (start ?? '')) {
-      if (start) document.documentElement.style.setProperty('--cs-right-controls-start', start)
-      else document.documentElement.style.removeProperty('--cs-right-controls-start')
+    // (Where the CSS puts the row, not where it was: moving it wakes no observer.)
+    const toolsStart = start && row?.width > 0 ? `${Math.floor(right.left - 4 - row.width)}px` : null
+    for (const [name, value] of [['--cs-right-controls-start', start], ['--cs-titlebar-tools-start', toolsStart]]) {
+      if (document.documentElement.style.getPropertyValue(name) === (value ?? '')) continue
+      if (value) document.documentElement.style.setProperty(name, value)
+      else document.documentElement.style.removeProperty(name)
     }
     for (const [cluster, offset, before] of shifts) {
       if (offset === null || Math.abs(offset) < 0.02) unshift(cluster)
@@ -10834,13 +13080,25 @@ function installTitlebarAlignment() {
         shifted.add(cluster)
       }
     }
+    // The tools row rides on the right cluster's line, wherever the skin's
+    // rules put it.
+    const line = tools && rightCluster ? getComputedStyle(rightCluster).top : ''
+    if (tools && tools.style.getPropertyValue('--cs-titlebar-tools-top') !== line) tools.style.setProperty('--cs-titlebar-tools-top', line)
   }
   const soon = () => { if (!stopped && !frame) frame = window.requestAnimationFrame(align) }
   const sizes = new ResizeObserver(soon)
   const PARTS = '[data-titlebar-cluster], [data-window-top], [data-panel-header]'
-  const touches = node => node.nodeType === Node.ELEMENT_NODE && (node.matches(PARTS) || Boolean(node.querySelector(PARTS)))
+  // (The tools row comes and goes as a plugin's tools do, unmarked: any
+  // labelled element beside a titlebar cluster.)
+  const touches = node => node.nodeType === Node.ELEMENT_NODE && (node.matches(PARTS) || Boolean(node.querySelector(PARTS)) || (node.hasAttribute('aria-label') && Boolean(node.parentElement?.querySelector(':scope > [data-titlebar-cluster]'))))
+  const REDRAWN_REGIONS = ".xterm, [data-slot='thread'], .cm-editor, [contenteditable='true'], textarea"
+  const movesTitlebar = record => {
+    if (record.type === 'attributes') return true
+    if (record.target.closest?.(REDRAWN_REGIONS)) return false
+    return Boolean(record.target.closest?.('[data-panel-header]')) || [...record.addedNodes, ...record.removedNodes].some(touches)
+  }
   const changes = new MutationObserver(records => {
-    if (records.some(record => record.type === 'attributes' || record.target.closest?.('[data-panel-header]') || [...record.addedNodes, ...record.removedNodes].some(touches))) soon()
+    if (records.some(movesTitlebar)) soon()
   })
   changes.observe(document.body, { childList: true, subtree: true, attributes: true, attributeFilter: ['data-window-top'] })
   changes.observe(document.documentElement, { attributes: true, attributeFilter: ['data-claude-sidebar-folded'] })
@@ -10852,19 +13110,93 @@ function installTitlebarAlignment() {
     sizes.disconnect(); changes.disconnect()
     window.removeEventListener('resize', soon)
     shifted.forEach(unshift)
+    toolsRow?.removeAttribute('data-claude-titlebar-tools')
+    toolsRow?.style.removeProperty('--cs-titlebar-tools-top')
     document.documentElement.style.removeProperty('--cs-right-controls-start')
+    document.documentElement.style.removeProperty('--cs-titlebar-tools-start')
+  }
+}
+
+// ── The pet over controls ───────────────────────────────────────────────────
+// Hermes' pet floats above everything and takes the pointer, so wherever the
+// user parked it over a button (the composer's add-context button in a
+// narrow conversation column) that button could not be clicked. While the
+// pointer is over the pet and a control lies beneath it, the pet lets the
+// pointer through; anywhere else on the pet it can still be grabbed.
+function installPetPassthrough() {
+  // Hermes labels the pet "{name} pet", or "pet" when it has no name, in
+  // English in every language.
+  const PET_CANVAS_SELECTOR = "canvas:is([aria-label$=' pet'], [aria-label='pet'])"
+  const CONTROL_SELECTOR = "button, a[href], input, textarea, select, [role='button'], [role='menuitem'], [role='tab']"
+  const PASSTHROUGH_ATTRIBUTE = 'data-claude-pet-passthrough'
+  const PET_LOOKUP_INTERVAL_MS = 500
+  let passthroughHost = null
+  let petCanvas = null
+  let lastPetLookup = -Infinity
+  const releaseHost = () => {
+    passthroughHost?.removeAttribute(PASSTHROUGH_ATTRIBUTE)
+    passthroughHost = null
+  }
+  // Every pointer move lands here: keep the pet while it is on the page, and
+  // look for one at most twice a second while it is not.
+  const findPetCanvas = timeStamp => {
+    if (petCanvas?.isConnected) return petCanvas
+    if (timeStamp - lastPetLookup < PET_LOOKUP_INTERVAL_MS) return null
+    lastPetLookup = timeStamp
+    petCanvas = document.querySelector(PET_CANVAS_SELECTOR)
+    return petCanvas
+  }
+  const onMouseMove = event => {
+    if (event.buttons !== 0) return
+    const canvas = findPetCanvas(event.timeStamp)
+    const host = canvas?.closest("[style*='position: fixed']")
+    if (!canvas || !host) return releaseHost()
+    const box = canvas.getBoundingClientRect()
+    const overPet = event.clientX >= box.left && event.clientX <= box.right && event.clientY >= box.top && event.clientY <= box.bottom
+    const controlBeneath = overPet && document.elementsFromPoint(event.clientX, event.clientY).some(element => !host.contains(element) && element.matches(CONTROL_SELECTOR))
+    if (!controlBeneath) return releaseHost()
+    host.setAttribute(PASSTHROUGH_ATTRIBUTE, '')
+    passthroughHost = host
+  }
+  document.addEventListener('mousemove', onMouseMove, true)
+  return () => {
+    document.removeEventListener('mousemove', onMouseMove, true)
+    releaseHost()
   }
 }
 
 // ── The style runtime ───────────────────────────────────────────────────────
 // Puts the skin's sheets in one <style> (a reload reuses it), marks the root
-// with the skin, its build and its settings, and starts the runtimes. The
-// seasonal backdrop is re-checked hourly so its scene turns on its own.
-const ROOT_SETTING_MARKS = ['data-claude-composer-width', 'data-claude-pinned-user-messages', 'data-claude-clean-transcript', 'data-claude-ascii-glyphs', 'data-claude-ascii-scene']
-function installChatStyleRuntime() {
+// with the skin, its build and its settings, and starts the runtimes.
+const ROOT_SETTING_MARKS = ['data-claude-composer-width', 'data-claude-pinned-user-messages', 'data-claude-clean-transcript', 'data-claude-ascii-glyphs']
+function installChatStyleRuntime({ repeat = null } = {}) {
   const root = document.documentElement
   const style = document.getElementById(STYLE_ID) ?? document.head.appendChild(Object.assign(document.createElement('style'), { id: STYLE_ID }))
-  style.textContent = CSS + BROWSER_PALETTE_CSS + CLAUDE_CODE_LAYOUT_CSS + UPDATE_CSS
+  const sheetText = CSS + BROWSER_PALETTE_CSS + CLAUDE_CODE_LAYOUT_CSS + UPDATE_CSS
+  let labelsSignature = hermesLabelAlternatives().signature
+  style.textContent = localizedLabels(sheetText)
+  const relocalizeSheet = () => {
+    // Past the per-frame cache: the frame after a switch can share its time.
+    if (hermesLabelAlternatives.cache) hermesLabelAlternatives.cache.checkedAt = null
+    const signature = hermesLabelAlternatives().signature
+    if (signature === labelsSignature) return false
+    labelsSignature = signature
+    style.textContent = localizedLabels(sheetText)
+    return true
+  }
+  // A language pack can arrive without a lang change: the poll catches it,
+  // and the skin's own @key texts are rewritten with the sheet.
+  const stopRelocalizing = repeat ? repeat(() => {
+    const textStyle = document.getElementById('claude-chat-look-text')
+    if (relocalizeSheet() && textStyle) textStyle.textContent = skinTextCss()
+  }, 2000) : () => {}
+  // A switch re-localises at once, a frame later (Hermes tells plugins just
+  // before its catalog and <html lang> catch up).
+  let relocalizeFrame = 0
+  const stopLocaleWatch = onSkinLanguageChange(window, () => {
+    window.cancelAnimationFrame(relocalizeFrame)
+    relocalizeFrame = window.requestAnimationFrame(relocalizeSheet)
+  })
   // The sheet and the root both carry the build; the root also says the skin
   // is on, which every rule of the sheets starts from.
   style.setAttribute('data-claude-chat-look-build', BUILD_ID)
@@ -10872,9 +13204,8 @@ function installChatStyleRuntime() {
   root.setAttribute('data-claude-chat-look-build', BUILD_ID)
   showSettingsOnRoot()
   syncAsciiBackdropRoot()
-  const seasons = globalThis.setInterval?.(() => { if (readAsciiBackdropMode() === 'auto') syncAsciiBackdropRoot() }, ASCII_SEASON_CHECK_MS)
-  seasons?.unref?.()
   const stopTitlebar = installTitlebarAlignment()
+  const stopPetPassthrough = installPetPassthrough()
   // Taken down only when no reload followed (installTranscriptRuntime's
   // handoff): the sheet, the skin's marks, and the build marks if still ours.
   const stopTranscript = installTranscriptRuntime(() => {
@@ -10885,10 +13216,11 @@ function installChatStyleRuntime() {
   root.setAttribute('data-claude-chat-look-runtime', BUILD_ID)
   console.info(`[claude-chat-look] activated ${BUILD_ID}`)
   return () => {
-    // The hourly check stops now: a reload's runtime takes the marks over, and
-    // a running timer would keep this module alive.
-    globalThis.clearInterval?.(seasons)
+    stopRelocalizing()
+    stopLocaleWatch()
+    window.cancelAnimationFrame(relocalizeFrame)
     stopTitlebar()
+    stopPetPassthrough()
     stopTranscript()
   }
 }
@@ -10915,19 +13247,30 @@ function installChatStyleRuntime() {
 // the name; only a mutation inside a region element (or anywhere, for null)
 // re-checks the row. Generated from the CSS's own :has() lookups (see
 // installClaudeHasMarks); the CSS reads [data-claude-has~="name"] instead.
+// Rows written `[data-tree-split]>div` (no spaces) are re-checked page-wide, not only
+// inside the split that changed: their condition reads a nested split.
 const CLAUDE_HAS_MARKS = [
   ['tour-sidebar-nav', '[data-tour=\'sessions-sidebar\'] [data-sidebar=\'menu-button\']', ':has([data-tour^=\'sidebar-nav-\'])', '[data-tour=\'sessions-sidebar\']'],
   ['tour-sidebar-nav-new-session', '[data-tour=\'sessions-sidebar\'] [data-sidebar=\'menu-button\']', ':has([data-tour=\'sidebar-nav-new-session\'])', '[data-tour=\'sessions-sidebar\']'],
   ['child-model-pair-expanded', '[data-slot=\'composer-root\'] div', ':has(> :is(button[data-tour=\'model-pill\'], [data-claude-model-paired])[aria-expanded=\'true\'])', '[data-slot=\'composer-root\']'],
-  ['child-engine-menu-open', '[data-slot=\'composer-root\'] span', ':has(> * > button[aria-label=\'Voice chat engine\'][aria-expanded=\'true\'], > button[aria-label=\'Voice chat engine\'][aria-expanded=\'true\'])', '[data-slot=\'composer-root\']'],
   ['child-start-voice', '[data-slot=\'composer-root\'] span', ':has(> button[aria-label=\'Start voice conversation\'])', '[data-slot=\'composer-root\']'],
   ['tab-busy', '[data-zone-tabstrip=\'grp-main\'] [role=\'tab\'] > .pane-tab-content > span.ml-2:first-child', ':has([role=\'status\'], [class*=\'animate-\'])', '[data-zone-tabstrip=\'grp-main\']'],
   ['popper-layer', '[data-radix-popper-content-wrapper]', ':has(> [class*=\'z-(--z-\'], > [class*=\'z-[calc(\'])', '[data-radix-popper-content-wrapper]'],
+  ["tab-close", "[role='tab'] > span", ":has(> button[aria-label='Close'])", "[role='tab']"],
+  ["tab-labelled-button", "[role='tab'] > span", ":has(> button[aria-label])", "[role='tab']"],
+  ["child-add-context", "[data-slot='composer-root'] [data-slot='composer-fade'] > div:last-child > div", ":has(> button > .codicon-add)", "[data-slot='composer-root']"],
+  ["dictation-anchor", "[data-slot='composer-root'] [data-slot='fan-menu-anchor']", ":has(button:is([aria-label='Voice dictation'], [aria-label='Stop dictation'], [aria-label='Transcribing dictation']))", "[data-slot='composer-root']"],
+  ["child-terminals-list", "[class*='group/rail']", ":has(> ul[aria-label='Terminals'])", "[class*='group/rail']"],
+  ["sidebar-group-kept", "[data-sessions-mode] > [data-slot='sidebar-group']", ":has([data-slot='sidebar-group-content'], [aria-label='Filters'], .codicon-pin)", "[data-sessions-mode]"],
+  ["terminal-minimized-column", "[data-tree-split]>div", ":has(> [data-tree-split] > div[style*='flex: 0 0 auto'] > [data-tree-group='grp-terminal'])", "[data-tree-split]"],
+  ["nested-visible-pane", "[data-tree-split]>div", ":has(> [data-tree-split] > div:not([style*='display: none']) > [data-tree-split] > div:not([style*='display: none']) > [data-tree-group]:not([data-tree-group='grp-files']))", "[data-tree-split]"],
+  ["nested-hidden-split", "[data-tree-split]>div", ":has(> [data-tree-split] > div[style*='display: none'] > [data-tree-split])", "[data-tree-split]"],
+  ['trailing-button', '[data-slot=\'composer-root\'] [data-slot=\'composer-fade\']', ':has(> div:last-child > div[class*=\'[grid-area:controls]\'] button[type=\'submit\'])', '[data-slot=\'composer-root\']'],
   ['queue', '[data-slot=\'composer-root\'] [data-slot=\'composer-fade\']', ':has(> div:last-child button > .tabler-icon-layers-intersect-2)', '[data-slot=\'composer-root\']'],
   ['slot-composer-rich-input', '[data-slot=\'composer-root\'] [data-slot=\'composer-fade\'] > div:last-child > div', ':has([data-slot=\'composer-rich-input\'])', '[data-slot=\'composer-root\']'],
   ['tree-tab-workspace', '[data-tree-split] > div > [data-tree-group]:not([data-tree-group=\'grp-sessions\']):not([data-tree-group=\'grp-main\'])[data-window-top], [data-tree-split] > div > [data-tree-group]:not([data-tree-group=\'grp-sessions\']):not([data-tree-group=\'grp-main\'])', ':has([data-tree-tab=\'workspace\'])', '[data-tree-split]'],
-  ['child-tree-split-div-tree-group-grp-files', '[data-tree-split] > div', ':has(> [data-tree-split] > div > [data-tree-group=\'grp-files\'])', '[data-tree-split]'],
-  ['child-tree-split-div-not-style-display-none-tree-gro', '[data-tree-split] > div', ':has(> [data-tree-split] > div:not([style*=\'display: none\']) > [data-tree-group]:not([data-tree-group=\'grp-files\']))', '[data-tree-split]'],
+  ['child-tree-split-div-tree-group-grp-files', '[data-tree-split]>div', ':has(> [data-tree-split] > div > [data-tree-group=\'grp-files\'])', '[data-tree-split]'],
+  ['child-tree-split-div-not-style-display-none-tree-gro', '[data-tree-split]>div', ':has(> [data-tree-split] > div:not([style*=\'display: none\']) > [data-tree-group]:not([data-tree-group=\'grp-files\']))', '[data-tree-split]'],
   ['child-claude-preview-column-claude-side-column', '[data-tree-split]', ':has(> [data-claude-preview-column], > [data-claude-side-column])', '[data-tree-split]'],
   ['next-tree-group-grp-sessions', '[data-claude-grip]', ':has(+ [data-tree-group=\'grp-sessions\'])', null],
   ['child-tree-group-grp-terminal', '[data-tree-split] > div + div', ':has(> [data-tree-group=\'grp-terminal\'])', '[data-tree-split]'],
@@ -10958,14 +13301,15 @@ const CLAUDE_HAS_MARKS = [
   ['child-div-codicon-error', '[data-slot=\'composer-status-stack\'] [data-slot=\'status-stack-section\'] > [role=\'alert\']', ':has(> div > .codicon-error)', '[data-slot=\'composer-status-stack\']'],
   ['claude-task-section-true', '[data-claude-status-card=\'true\']', ':has([data-claude-task-section=\'true\'])', '[data-claude-status-card=\'true\']'],
   ['child-status-row-icon-codicon-comment', '[data-slot=\'composer-status-stack\'] [data-slot=\'status-row\']', ':has(> .status-row-icon > .codicon-comment)', '[data-slot=\'composer-status-stack\']'],
-  ['chat-surface', '[data-tree-group=\'grp-main\']', ':has([data-chat-surface]:not([data-pane-hidden] *))', '[data-tree-group=\'grp-main\']'],
+  ['child-panel-header', '[data-tree-group=\'grp-main\']', ':has(> [data-panel-header])', '[data-tree-group=\'grp-main\']'],
+  ['chat-surface', '[data-tree-group=\'grp-main\']',':has([data-chat-surface]:not([data-pane-hidden] *))', '[data-tree-group=\'grp-main\']'],
   ['child-button-label', '[data-tree-group]:not([data-tree-group=\'grp-sessions\']) [data-zone-tabstrip] [role=\'tab\'] > span:last-child, [data-tree-group]:not([data-tree-group=\'grp-sessions\']) [data-zone-tabstrip] [data-slot=\'pane-tab\'][data-closeable]:not([data-vertical=\'true\']) > span:last-child', ':has(> button[aria-label])', '[data-zone-tabstrip]'],
   ['child-div-input-slot-input', 'aside[data-preview-browser] > div:first-child > div', ':has(> div > input[data-slot=\'input\'])', 'aside[data-preview-browser]'],
   ['sessions-overlay', '[data-narrow-overlay]', ':has([data-narrow-overlay-tab=\'sessions\'])', '[data-narrow-overlay]'],
   ['child-tree-group-aside-preview-browser', '[data-tree-split] > div', ':has(> [data-tree-group] aside[data-preview-browser])', '[data-tree-split]'],
 ]
 // The attributes those conditions read (plus childList): other attribute changes never move a mark.
-const CLAUDE_HAS_MARK_ATTRIBUTES = ['aria-expanded', 'aria-label', 'aria-live', 'class', 'cmdk-root', 'data-claude-audio-dictation', 'data-claude-audio-playback', 'data-claude-backend-dock', 'data-claude-chat-look', 'data-claude-file-name', 'data-claude-grip', 'data-claude-mode', 'data-claude-model-paired', 'data-claude-preview-column', 'data-claude-side-column', 'data-claude-status-card', 'data-claude-task-section', 'data-chat-surface', 'data-closeable', 'data-hermes-theme', 'data-narrow-overlay', 'data-narrow-overlay-tab', 'data-pane-hidden', 'data-panel-header', 'data-preview-browser', 'data-project-tree', 'data-role', 'data-sidebar', 'data-slot', 'data-tool-group', 'data-tool-row', 'data-tool-summary', 'data-tour', 'data-tree-group', 'data-tree-split', 'data-tree-tab', 'data-vertical', 'data-window-top', 'data-zone-tabstrip', 'role', 'style']
+const CLAUDE_HAS_MARK_ATTRIBUTES = ['aria-expanded', 'aria-label', 'aria-live', 'class', 'cmdk-root', 'data-claude-audio-dictation', 'data-claude-audio-playback', 'data-claude-file-name', 'data-claude-grip', 'data-claude-mode', 'data-claude-model-paired', 'data-claude-preview-column', 'data-claude-side-column', 'data-claude-status-card', 'data-claude-task-section', 'data-chat-surface', 'data-closeable', 'data-narrow-overlay', 'data-narrow-overlay-tab', 'data-pane-hidden', 'data-panel-header', 'data-preview-browser', 'data-project-tree', 'data-radix-popper-content-wrapper', 'data-role','data-sidebar', 'data-slot', 'data-tool-group', 'data-tool-row', 'data-tool-summary', 'data-tour', 'data-tree-group', 'data-tree-split', 'data-tree-tab', 'data-vertical', 'data-window-top', 'data-zone-tabstrip', 'role', 'style', 'type']
 // The only elements whose inline style a condition reads. Inline styles change
 // every frame elsewhere (the history rail's wave, a card following its tick,
 // a pane being resized); those never move a mark, so they never re-check one.
@@ -11003,8 +13347,10 @@ function installClaudeHasMarks({ marks = CLAUDE_HAS_MARKS, attributes = CLAUDE_H
       if (!hit.has(region)) hit.set(region, touched.some(node => within(node, region)) || added.some(node => within(node, region) || node.querySelector(region)))
       return hit.get(region)
     }
-    marks.forEach(([, candidates, condition, region], row) => {
-      if (touched && region && !inRegion(region)) return
+    const touchedNodes = new Set([...(touched || []), ...added])
+    marks.forEach(([, candidates, nativeCondition, region], row) => {
+      if (touched && region && !inRegion(region) && !touched.some(node => sets[row].has(node))) return
+      const condition = localizedLabels(nativeCondition)
       const next = new Set()
       if (touched && scoped[row]) {
         const scopes = new Set()
@@ -11014,7 +13360,12 @@ function installClaudeHasMarks({ marks = CLAUDE_HAS_MARKS, attributes = CLAUDE_H
           if (scope) scopes.add(scope)
           for (const inner of node.querySelectorAll(region)) scopes.add(inner)
         }
-        for (const node of sets[row]) if (node.isConnected && ![...scopes].some(scope => scope.contains(node))) next.add(node)
+        for (const node of sets[row]) {
+          if (!node.isConnected || [...scopes].some(scope => scope.contains(node))) continue
+          // A touched or moved member outside every scope may have left its region: tested again, not carried over.
+          if (!touchedNodes.has(node)) next.add(node)
+          else { try { if (node.matches(candidates) && node.matches(condition)) next.add(node) } catch {} }
+        }
         for (const scope of scopes) for (const node of scope.querySelectorAll(candidates)) { try { if (node.matches(condition)) next.add(node) } catch {} }
       } else {
         let nodes = found.get(candidates)
@@ -11039,19 +13390,88 @@ function installClaudeHasMarks({ marks = CLAUDE_HAS_MARKS, attributes = CLAUDE_H
   // Terminal rows never meet a condition; they change many times a second.
   // Nor does what is typed: an editor's own children (no condition looks
   // inside one; the editor coming or going is its parent's change).
+  const attributeSelectorPattern = /\[\s*([\w-]+)\s*(?:([~|^$*]?=)\s*(['"])((?:\\.|(?!\3).)*)\3\s*([is])?\s*)?\]/g
+  const classSelectorPattern = /\.((?:\\.|[\w-])+)/g
+  const unescapeCss = text => text.replace(/\\(.)/g, '$1')
+  let tableReads = null
+  const tableSelectors = () => {
+    const selectors = []
+    for (const [, candidates, nativeCondition, region] of marks) {
+      selectors.push(candidates, localizedLabels(nativeCondition))
+      if (region) selectors.push(region)
+    }
+    return selectors
+  }
+  const readTable = selectors => {
+    const reads = { signature: selectors.join('\n'), predicatesByAttribute: new Map(), classNames: new Set(), readsText: false, complete: true }
+    for (const selector of selectors) {
+      if (/:empty|:blank/.test(selector)) reads.readsText = true
+      const withoutAttributes = selector.replace(attributeSelectorPattern, (match, name, operator, quote, value, flag) => {
+        if (flag) reads.complete = false
+        const predicates = reads.predicatesByAttribute.get(name) || []
+        predicates.push({ operator: operator || null, value: value === undefined ? null : unescapeCss(value) })
+        reads.predicatesByAttribute.set(name, predicates)
+        return ' '
+      })
+      if (withoutAttributes.includes('[')) reads.complete = false
+      for (const match of withoutAttributes.matchAll(classSelectorPattern)) reads.classNames.add(unescapeCss(match[1]))
+    }
+    return reads
+  }
+  const currentTableReads = () => {
+    const selectors = tableSelectors()
+    if (!tableReads || tableReads.signature !== selectors.join('\n')) tableReads = readTable(selectors)
+    return tableReads
+  }
+  const predicateHolds = (predicate, value) => {
+    if (value === null) return false
+    if (predicate.operator === null) return true
+    const expected = predicate.value
+    if (predicate.operator === '=') return value === expected
+    if (predicate.operator === '|=') return value === expected || value.startsWith(expected + '-')
+    if (expected === '') return false
+    if (predicate.operator === '~=') return value.split(/\s+/).includes(expected)
+    if (predicate.operator === '^=') return value.startsWith(expected)
+    if (predicate.operator === '$=') return value.endsWith(expected)
+    return value.includes(expected)
+  }
+  const attributeChangeMatters = (reads, attributeName, oldValue, newValue) => {
+    if (oldValue === newValue) return false
+    if (!reads.complete) return true
+    for (const predicate of reads.predicatesByAttribute.get(attributeName) || []) {
+      if (predicateHolds(predicate, oldValue) !== predicateHolds(predicate, newValue)) return true
+    }
+    if (attributeName === 'class') {
+      const oldClasses = (oldValue || '').split(/\s+/)
+      const newClasses = (newValue || '').split(/\s+/)
+      for (const className of reads.classNames) {
+        if (oldClasses.includes(className) !== newClasses.includes(className)) return true
+      }
+    }
+    return false
+  }
+  const changesElements = record => {
+    for (const child of record.addedNodes) if (child.nodeType === 1) return true
+    for (const child of record.removedNodes) if (child.nodeType === 1) return true
+    return false
+  }
   const observer = new win.MutationObserver(records => {
     const touched = new Set(), added = []
+    // Read the table once a batch: rebuilding its selectors asks Hermes for every label translation.
+    const reads = currentTableReads()
     for (const record of records) {
       const node = record.target.nodeType === 1 ? record.target : record.target.parentElement
       if (!node || node.closest('.xterm')) continue
       if (record.type === 'childList' && node.closest("[contenteditable='true'], textarea")) continue
       if (record.attributeName === 'style' && !node.matches(styleReaders)) continue
+      if (record.type === 'attributes' && !attributeChangeMatters(reads, record.attributeName, record.oldValue, node.getAttribute(record.attributeName))) continue
+      if (record.type === 'childList' && !changesElements(record) && !reads.readsText) continue
       touched.add(node)
       for (const child of record.addedNodes) if (child.nodeType === 1) added.push(child)
     }
     if (touched.size) mark([...touched], added)
   })
-  observer.observe(doc.documentElement, { childList: true, subtree: true, attributes: true, attributeFilter: attributes })
+  observer.observe(doc.documentElement, { childList: true, subtree: true, attributes: true, attributeOldValue: true, attributeFilter: attributes })
   mark()
   return () => {
     disposed = true
@@ -11061,11 +13481,16 @@ function installClaudeHasMarks({ marks = CLAUDE_HAS_MARKS, attributes = CLAUDE_H
 }
 
 const CLAUDE_PANE_TOOLS = [
-  { id: 'terminal', icon: 'terminal', label: 'Terminal', pane: 'terminal', side: true, shown: "[data-tree-group='grp-terminal']:not([data-pane-host])",
+  { id: 'terminal', icon: 'terminal', label: 'Terminal', text: 'pane-terminal', pane: 'terminal', side: true, shown: "[data-tree-group='grp-terminal']:not([data-pane-host])",
     native: "[data-slot='statusbar'] button:has(svg[class*='tabler-icon-terminal'])", chord: { key: '`', code: 'Backquote', ctrlKey: true } },
-  { id: 'review', icon: 'diff', label: 'Changes', action: 'view.toggleReview', pane: 'review', side: true, shown: "[data-tree-group='grp-review']:not([data-pane-host])" },
-  { id: 'browser', icon: 'globe', label: 'Browser', action: 'view.showBrowser', shown: 'aside[data-preview-browser]' },
-  { id: 'files', icon: 'folder', label: 'Files', action: 'view.showFiles', closeAction: 'view.toggleRightSidebar', pane: 'files', side: true, shown: "[data-tree-group='grp-files']:not([data-pane-host])" }
+  { id: 'review', icon: 'diff', label: 'Changes', text: 'details-changes', action: 'view.toggleReview', pane: 'review', side: true, shown: "[data-tree-group='grp-review']:not([data-pane-host])" },
+  { id: 'browser', icon: 'globe', label: 'Browser', text: 'pane-browser', action: 'view.showBrowser', shown: 'aside[data-preview-browser]' },
+  { id: 'files', icon: 'folder', label: 'Files', text: 'files', action: 'view.showFiles', closeAction: 'view.toggleRightSidebar', pane: 'files', side: true, shown: "[data-tree-group='grp-files']:not([data-pane-host])" },
+  // The skin's own panes (createClaudeSidePanes), on the same panel and tabs.
+  { id: 'sidechat', icon: 'sidechat', label: 'Side chat', text: 'pane-sidechat', skin: true },
+  { id: 'tasks', icon: 'tasks', label: 'Background tasks', text: 'details-tasks', skin: true },
+  { id: 'plan', icon: 'plan', label: 'Plan', text: 'Plan', skin: true },
+  { id: 'runs', icon: 'runs', label: 'Runs', text: 'Runs', skin: true }
 ]
 
 // Native titlebar tools that Claude keeps behind its overflow menu. Each entry
@@ -11074,11 +13499,59 @@ const CLAUDE_PANE_TOOLS = [
 // stroke (traced from its titlebar): a bare prompt, a diff square with +/-,
 // a globe with two meridians, and a tabbed folder. Static markup, no input.
 const CLAUDE_PANE_ICONS = {
-  terminal: '<path d="M3 4.25 6.75 8 3 11.75"/><path d="M8.25 11.75h5"/>',
+  // Every glyph fills about the same 10.5 x 8.5-10.5 box, so the bar reads as one size.
+  terminal: '<path d="M2.75 3.75 7 8l-4.25 4.25"/><path d="M8.5 12.25h4.75"/>',
   diff: '<rect x="2.75" y="2.75" width="10.5" height="10.5" rx="1.5"/><path d="M8 4.75v3.5M6.25 6.5h3.5M6.25 10.75h3.5"/>',
-  globe: '<circle cx="8" cy="8" r="5.5"/><path d="M2.5 8h11"/><path d="M6.4 2.75c-1.2 3.4-1.2 7.1 0 10.5M9.6 2.75c1.2 3.4 1.2 7.1 0 10.5"/>',
+  globe: '<circle cx="8" cy="8" r="5.25"/><path d="M2.75 8h10.5"/><path d="M6.4 2.95c-1.15 3.3-1.15 6.8 0 10.1M9.6 2.95c1.15 3.3 1.15 6.8 0 10.1"/>',
+  'kebab-vertical': '<circle cx="8" cy="3.75" r="1.05" fill="currentColor" stroke="none"/><circle cx="8" cy="8" r="1.05" fill="currentColor" stroke="none"/><circle cx="8" cy="12.25" r="1.05" fill="currentColor" stroke="none"/>',
+  // Claude's session details: a bulleted list.
+  details: '<path d="M6.25 4.25h7M6.25 8h7M6.25 11.75h7"/><circle cx="3.25" cy="4.25" r=".9" fill="currentColor" stroke="none"/><circle cx="3.25" cy="8" r=".9" fill="currentColor" stroke="none"/><circle cx="3.25" cy="11.75" r=".9" fill="currentColor" stroke="none"/>',
+  // Claude's side panel toggle: a window with its right column ruled off.
+  panel: '<rect x="2.75" y="3.25" width="10.5" height="9.5" rx="1.5"/><path d="M9.75 3.25v9.5"/>',
+  add: '<path d="M8 3.25v9.5M3.25 8h9.5"/>',
+  'chevron-down': '<path d="M4.5 6.25 8 9.75l3.5-3.5"/>',
+  close: '<path d="M4.5 4.5l7 7M11.5 4.5l-7 7"/>',
+  check: '<path d="M3.5 8.25 6.5 11.25 12.5 4.75"/>',
+  expand: '<path d="M9.5 2.75h3.75V6.5M13.25 2.75 9.25 6.75M6.5 13.25H2.75V9.5M2.75 13.25l4-4"/>',
+  collapse: '<path d="M13.25 2.75l-4 4M9.25 3.5v3.25h3.25M2.75 13.25l4-4M6.75 12.5V9.25H3.5"/>',
+  // Claude's pop-out: a window with a small one in its corner.
+  float: '<rect x="2.75" y="3.25" width="10.5" height="9.5" rx="1.5"/><rect x="8" y="8.25" width="3.75" height="3" rx=".75"/>',
   folder: '<path d="M2.75 4.25c0-.55.45-1 1-1h2.6l1.3 1.5h4.6c.55 0 1 .45 1 1v6c0 .55-.45 1-1 1h-8.5c-.55 0-1-.45-1-1z"/>',
-  routines: '<rect x="2.75" y="3.25" width="10.5" height="10" rx="1.5"/><path d="M2.75 6.25h10.5M5.5 2v2.5M10.5 2v2.5"/><path d="M8 8.25v2l1.25.75"/>'
+  routines: '<rect x="2.75" y="3.25" width="10.5" height="10" rx="1.5"/><path d="M2.75 6.25h10.5M5.5 2v2.5M10.5 2v2.5"/><path d="M8 8.25v2l1.25.75"/>',
+  // Claude's Side chat (a bubble with a lens) and Background tasks (a diamond).
+  sidechat: '<path d="M12.9 8.6A5.1 5.1 0 1 0 8.6 12.9"/><circle cx="11" cy="11" r="1.75"/><path d="m12.3 12.3 1.2 1.2"/>',
+  tasks: '<path d="M8 2.5 13.5 8 8 13.5 2.5 8z"/><path d="M6.5 6.5 8 8 6.5 9.5"/>',
+  plan: '<path d="M5.75 4.25h7.5M5.75 8h7.5M5.75 11.75h7.5"/><path d="M2.5 4.25 3.4 5.15 4.75 3.5M2.5 8l.9.9 1.35-1.65M2.5 11.75l.9.9 1.35-1.65"/>',
+  runs: '<circle cx="8" cy="8" r="5.25"/><path d="M8 5.25V8l2 1.25"/>'
+}
+
+// The Hermes action each pane toggle answers to, and its shipped shortcut,
+// for the side panel picker's shortcut column (Hermes keeps rebinds under
+// hermes.desktop.keybinds; an emptied list is a cleared binding).
+const CLAUDE_PANE_SHORTCUTS = {
+  review: { action: 'view.toggleReview', defaults: ['mod+g'] },
+  browser: { action: 'view.showBrowser', defaults: ['mod+shift+l'] },
+  files: { action: 'view.showFiles', defaults: [] },
+  terminal: { action: 'view.showTerminal', defaults: ['ctrl+`'] }
+}
+
+// "mod+shift+l" -> "Ctrl+Shift+L" (Hermes' own label form off macOS; ⌘⇧L on it).
+function claudeShortcutLabel(combo, mac = false) {
+  if (!combo) return ''
+  const names = { mod: mac ? '⌘' : 'Ctrl', ctrl: mac ? '⌃' : 'Ctrl', shift: mac ? '⇧' : 'Shift', alt: mac ? '⌥' : 'Alt', meta: mac ? '⌘' : 'Win' }
+  const parts = combo.split('+').map(part => names[part] || (part.length === 1 ? part.toUpperCase() : part.charAt(0).toUpperCase() + part.slice(1)))
+  return parts.join(mac ? '' : '+')
+}
+
+function claudePaneShortcut(win, toolId) {
+  const entry = CLAUDE_PANE_SHORTCUTS[toolId]
+  if (!entry) return ''
+  let combos = entry.defaults
+  try {
+    const stored = JSON.parse(win.localStorage?.getItem('hermes.desktop.keybinds') || '{}') || {}
+    if (Array.isArray(stored[entry.action])) combos = stored[entry.action]
+  } catch {}
+  return claudeShortcutLabel(combos.find(combo => typeof combo === 'string' && combo), /Mac/i.test(win.navigator?.platform || ''))
 }
 
 // Claude Code's terminal card header: "Terminal +" on the left (with more
@@ -11103,23 +13576,51 @@ const CLAUDE_TERMINAL_ICONS = {
 // Claude's browser card holds at most nine tabs.
 const CLAUDE_BROWSER_TAB_LIMIT = 9
 
+function claudeGlyph(doc, markup) {
+  const svg = doc.createElementNS('http://www.w3.org/2000/svg', 'svg')
+  svg.setAttribute('viewBox', '0 0 16 16')
+  svg.setAttribute('fill', 'none')
+  svg.setAttribute('stroke', 'currentColor')
+  svg.setAttribute('stroke-width', '1.25')
+  svg.setAttribute('stroke-linecap', 'round')
+  svg.setAttribute('stroke-linejoin', 'round')
+  svg.setAttribute('aria-hidden', 'true')
+  svg.innerHTML = markup
+  return svg
+}
+
+// Observers wake on every attribute write, a same-value one too: loops write only real changes.
+function setAttributeIfChanged(node, name, value) {
+  if (node.getAttribute(name) !== value) node.setAttribute(name, value)
+}
+
+function watchBodyOutsideRegions(win, doc, ignoredRegions, onChange, options = { childList: true, subtree: true }) {
+  const observer = new win.MutationObserver(records => {
+    const changedOutsideIgnoredRegions = records.some(record => {
+      const node = record.target.nodeType === 1 ? record.target : record.target.parentElement
+      return !node?.closest(ignoredRegions)
+    })
+    if (changedOutsideIgnoredRegions) onChange()
+  })
+  observer.observe(doc.body, options)
+  return observer
+}
+
+function nextAnimationFrame(win) {
+  return new Promise(resolve => win.requestAnimationFrame(() => resolve()))
+}
+
+function canonicalPath(path) {
+  return String(path || '').replace(/\\/g, '/').replace(/^\/(?=[A-Za-z]:\/)/, '')
+}
+
 function installClaudeTerminalHeader({ host: api = typeof host === 'undefined' ? null : host, document: doc = globalThis.document, window: win = globalThis.window } = {}) {
   const root = doc.documentElement
   // Which card covers the workspace: 'terminal', 'files', 'browser' or none.
   const EXPANDED = 'data-claude-expanded'
-  let frame = 0, disposed = false, tabLimitTip = null, tabsResize = null
-  const glyph = name => {
-    const svg = doc.createElementNS('http://www.w3.org/2000/svg', 'svg')
-    svg.setAttribute('viewBox', '0 0 16 16')
-    svg.setAttribute('fill', 'none')
-    svg.setAttribute('stroke', 'currentColor')
-    svg.setAttribute('stroke-width', '1.25')
-    svg.setAttribute('stroke-linecap', 'round')
-    svg.setAttribute('stroke-linejoin', 'round')
-    svg.setAttribute('aria-hidden', 'true')
-    svg.innerHTML = CLAUDE_TERMINAL_ICONS[name]
-    return svg
-  }
+  const PREVIEW_CONSOLE_BUTTON = "button:is([aria-label='Show preview console'], [aria-label='Hide preview console'])"
+  let frame = 0, disposed = false, tabLimitTip = null, tabsResize = null, tabsWidthChanged = true
+  const glyph = name => claudeGlyph(doc, CLAUDE_TERMINAL_ICONS[name])
   const button = (name, label, onClick) => {
     const element = doc.createElement('button')
     element.type = 'button'
@@ -11132,11 +13633,8 @@ function installClaudeTerminalHeader({ host: api = typeof host === 'undefined' ?
     element.addEventListener('click', event => { event.preventDefault(); event.stopPropagation(); onClick(element) })
     return element
   }
-  const list = () => doc.querySelector("ul[aria-label='Terminals']")
+  const list = () => doc.querySelector(localizedLabels("ul[aria-label='Terminals']"))
   const terminals = () => [...(list()?.querySelectorAll("li > button[role='tab']") || [])]
-  // Observers here and in the other installers wake on every attribute write,
-  // a same-value one too: loops write only real changes.
-  const setAttr = (node, name, value) => { if (node.getAttribute(name) !== value) node.setAttribute(name, value) }
   const expanded = () => root.getAttribute(EXPANDED) || ''
   const setExpanded = target => {
     if (target) root.setAttribute(EXPANDED, target)
@@ -11145,9 +13643,9 @@ function installClaudeTerminalHeader({ host: api = typeof host === 'undefined' ?
       const on = toggle.dataset.claudeExpandTarget === target
       const name = { files: 'Files', browser: 'browser' }[toggle.dataset.claudeExpandTarget] || 'terminal'
       if (toggle.getAttribute('aria-pressed') !== (on ? 'true' : 'false') || !toggle.firstChild) toggle.replaceChildren(glyph(on ? 'collapse' : 'expand'))
-      setAttr(toggle, 'aria-label', (on ? 'Restore ' : 'Expand ') + name)
-      setAttr(toggle, 'title', toggle.getAttribute('aria-label'))
-      setAttr(toggle, 'aria-pressed', on ? 'true' : 'false')
+      setAttributeIfChanged(toggle, 'aria-label', skinText((on ? 'Restore ' : 'Expand ') + name))
+      setAttributeIfChanged(toggle, 'title', toggle.getAttribute('aria-label'))
+      setAttributeIfChanged(toggle, 'aria-pressed', on ? 'true' : 'false')
     }
   }
   const expandButton = (target, label) => {
@@ -11163,14 +13661,14 @@ function installClaudeTerminalHeader({ host: api = typeof host === 'undefined' ?
     const view = root.getAttribute(FILES_VIEW)
     const treeShown = view !== 'file' && view !== 'empty'
     for (const toggle of doc.querySelectorAll("[data-claude-terminal-action='tree']")) {
-      setAttr(toggle, 'aria-pressed', treeShown ? 'true' : 'false')
-      setAttr(toggle, 'aria-label', treeShown ? 'Hide file tree' : 'Show file tree')
-      setAttr(toggle, 'title', toggle.getAttribute('aria-label'))
+      setAttributeIfChanged(toggle, 'aria-pressed', treeShown ? 'true' : 'false')
+      setAttributeIfChanged(toggle, 'aria-label', treeShown ? 'Hide file tree' : 'Show file tree')
+      setAttributeIfChanged(toggle, 'title', toggle.getAttribute('aria-label'))
     }
   }
   const treeButton = () => button('tree', 'Hide file tree', () => root.dispatchEvent(new win.CustomEvent('claude-tree-toggle')))
   // Claude's search: the filter above the tree (installClaudeFileBrowser).
-  const searchButton = () => button('search', 'Filter files', () => root.dispatchEvent(new win.CustomEvent('claude-tree-search')))
+  const searchButton = () => button('search', skinText('Filter files'), () => root.dispatchEvent(new win.CustomEvent('claude-tree-search')))
   // Claude's Files settings menu (installClaudeFileBrowser).
   const moreButton = () => { const more = button('more', 'More options', element => root.dispatchEvent(new win.CustomEvent('claude-files-menu', { detail: element }))); more.setAttribute('aria-haspopup', 'menu'); more.setAttribute('aria-expanded', 'false'); return more }
   const closeFiles = () => {
@@ -11197,7 +13695,8 @@ function installClaudeTerminalHeader({ host: api = typeof host === 'undefined' ?
       tabs.setAttribute('aria-label', 'Terminals')
     }
     const signature = items.map(item => item.getAttribute('aria-selected')).join(',')
-    if (tabs.dataset.signature !== signature) {
+    const rebuilt = tabs.dataset.signature !== signature
+    if (rebuilt) {
       tabs.dataset.signature = signature
       // Keyboard focus stays on the strip across a rebuild (a tab closed or
       // opened from the keys), on the same place or the last tab left.
@@ -11248,8 +13747,12 @@ function installClaudeTerminalHeader({ host: api = typeof host === 'undefined' ?
     if (tablist.nextElementSibling !== tabs) tablist.after(tabs)
     // Claude's pill tabs go compact when the strip runs short: the background
     // tabs drop their close so their titles keep the room.
-    tabs.removeAttribute('data-claude-compact')
-    if ([...tabs.querySelectorAll("[data-claude-terminal-tab][aria-selected='false'] > span")].some(label => label.scrollWidth > label.clientWidth + 0.5)) tabs.setAttribute('data-claude-compact', '')
+    if (rebuilt || tabsWidthChanged) {
+      tabsWidthChanged = false
+      tabs.removeAttribute('data-claude-compact')
+      const labelCut = [...tabs.querySelectorAll("[data-claude-terminal-tab][aria-selected='false'] > span")].some(label => label.scrollWidth > label.clientWidth + 0.5)
+      if (labelCut) tabs.setAttribute('data-claude-compact', '')
+    }
     if (tabsResize && !tabs.dataset.claudeObserved) { tabs.dataset.claudeObserved = 'true'; tabsResize.observe(tabs) }
     return tabs
   }
@@ -11265,7 +13768,7 @@ function installClaudeTerminalHeader({ host: api = typeof host === 'undefined' ?
       if (!tablist) continue
       let add = strip.querySelector("[data-claude-terminal-header='add']")
       if (!add) {
-        add = button('add', 'New terminal', () => list()?.querySelector("button[aria-label='New terminal']")?.click())
+        add = button('add', 'New terminal', () => list()?.querySelector(localizedLabels("button[aria-label='New terminal']"))?.click())
         add.dataset.claudeTerminalHeader = 'add'
       }
       const tabs = syncTabs(strip, tablist)
@@ -11282,7 +13785,7 @@ function installClaudeTerminalHeader({ host: api = typeof host === 'undefined' ?
           more,
           expandButton('terminal', 'Expand terminal'),
           button('close', 'Close pane', () => {
-            strip.querySelector("button[aria-label='Hide']")?.click()
+            strip.querySelector(localizedLabels("button[aria-label='Hide']"))?.click()
             if (expanded() === 'terminal') setExpanded('')
           })
         )
@@ -11299,7 +13802,7 @@ function installClaudeTerminalHeader({ host: api = typeof host === 'undefined' ?
         const title = strip.querySelector("[role='tab'] span.truncate")?.textContent.trim() || 'panel'
         actions = doc.createElement('span')
         actions.dataset.claudeTerminalHeader = 'plugin-actions'
-        actions.append(button('close', 'Close ' + title, () => strip.querySelector("button[aria-label='Minimize']")?.click()))
+        actions.append(button('close', 'Close ' + title, () => strip.querySelector(localizedLabels("button[aria-label='Minimize']"))?.click()))
       }
       // Moved only when it left the strip: Hermes adds to the strip on a
       // press, and moving the button between press and release loses the click.
@@ -11320,29 +13823,30 @@ function installClaudeTerminalHeader({ host: api = typeof host === 'undefined' ?
       const asideOf = tab => doc.querySelector('aside[data-preview-browser="' + win.CSS.escape((tab.getAttribute('data-tree-tab') || '').slice('preview-tile:'.length)) + '"]')
       const active = strip.querySelector("[role='tab'][aria-selected='true'][data-tree-tab^='preview-tile:url:']")
       const aside = active && asideOf(active)
-      let actions = strip.querySelector("[data-claude-terminal-header='browser-actions']")
+      // (In the URL row once placed, in the tab strip before that.)
+      let actions = strip.querySelector("[data-claude-terminal-header='browser-actions']") || aside?.querySelector("[data-claude-terminal-header='browser-actions']")
       if (!aside) {
         actions?.remove()
         if (strip.hasAttribute('data-claude-browser-strip')) strip.removeAttribute('data-claude-browser-strip')
         continue
       }
-      setAttr(strip, 'data-claude-browser-strip', '')
+      setAttributeIfChanged(strip, 'data-claude-browser-strip', '')
       for (const tab of strip.querySelectorAll("[role='tab'][data-tree-tab^='preview-tile:url:']")) {
-        const address = asideOf(tab)?.querySelector("input[aria-label='Address']")?.value || ''
+        const address = asideOf(tab)?.querySelector(localizedLabels("input[aria-label='Address']"))?.value || ''
         const blank = !address || address === 'about:blank'
         if (tab.hasAttribute('data-claude-blank') !== blank) tab.toggleAttribute('data-claude-blank', blank)
       }
       // Claude's tab limit: at nine tabs + is off until one is closed.
-      const newTab = strip.querySelector("button[aria-label='New tab']")
+      const newTab = strip.querySelector(localizedLabels("button[aria-label='New tab']"))
       const full = strip.querySelectorAll("[role='tab'][data-tree-tab^='preview-tile:url:']").length >= CLAUDE_BROWSER_TAB_LIMIT
       if (newTab && newTab.hasAttribute('data-claude-tab-limit') !== full) newTab.toggleAttribute('data-claude-tab-limit', full)
       if (!full && tabLimitTip && !tabLimitTip.hidden) tabLimitTip.hidden = true
-      const consoleButton = aside.querySelector("button[aria-label$='preview console']")
+      const consoleButton = aside.querySelector(localizedLabels(PREVIEW_CONSOLE_BUTTON))
       if (!actions) {
         actions = doc.createElement('span')
         actions.dataset.claudeTerminalHeader = 'browser-actions'
         const logs = button('logs', 'Show console', () => {
-          const native = doc.querySelector("[data-claude-terminal-header='browser-actions']")?.closest('[data-zone-tabstrip]') && [...doc.querySelectorAll("aside[data-preview-browser] button[aria-label$='preview console']")].find(node => node.closest('aside').checkVisibility({ visibilityProperty: true }))
+          const native = [...doc.querySelectorAll(localizedLabels('aside[data-preview-browser] ' + PREVIEW_CONSOLE_BUTTON))].find(node => node.closest('aside').checkVisibility({ visibilityProperty: true }))
           native?.click()
           schedule()
         })
@@ -11350,7 +13854,7 @@ function installClaudeTerminalHeader({ host: api = typeof host === 'undefined' ?
         const more = button('more', 'Browser options', element => root.dispatchEvent(new win.CustomEvent('claude-browser-menu', { detail: element })))
         more.setAttribute('aria-haspopup', 'menu')
         more.setAttribute('aria-expanded', 'false')
-        actions.append(logs, more, expandButton('browser', 'Expand browser'), button('close', 'Close browser', () => {
+        actions.append(logs, more, expandButton('browser', skinText('Expand browser')), button('close', 'Close browser', () => {
           setKeptClosed(true)
           // (The keep-closed guard waits while this closes the card itself.)
           guarding = true
@@ -11364,18 +13868,21 @@ function installClaudeTerminalHeader({ host: api = typeof host === 'undefined' ?
       }
       const logs = actions.querySelector('[data-claude-browser-logs]')
       const logsOn = consoleButton?.getAttribute('aria-pressed') === 'true'
-      setAttr(logs, 'aria-pressed', logsOn ? 'true' : 'false')
-      setAttr(logs, 'aria-label', logsOn ? 'Hide console' : 'Show console')
-      setAttr(logs, 'title', logs.getAttribute('aria-label'))
-      // Moved only when it left the strip: Hermes adds to the strip on a press,
+      setAttributeIfChanged(logs, 'aria-pressed', logsOn ? 'true' : 'false')
+      setAttributeIfChanged(logs, 'aria-label', logsOn ? 'Hide console' : 'Show console')
+      setAttributeIfChanged(logs, 'title', logs.getAttribute('aria-label'))
+      // In the URL row after Annotate, as in Claude (the tab strip if there is none).
+      // Moved only when it left its place: Hermes adds to the strip on a press,
       // and moving the buttons between press and release loses the click.
-      if (actions.parentElement !== strip) strip.append(actions)
+      const annotate = aside.querySelector(localizedLabels("button[aria-label='Annotate']"))
+      if (annotate ? annotate.nextElementSibling !== actions : actions.parentElement !== strip) annotate ? annotate.after(actions) : strip.append(actions)
     }
     for (const aside of doc.querySelectorAll('aside[data-preview-browser]')) {
-      const input = aside.querySelector("input[aria-label='Address']")
-      if (input && input.placeholder !== 'Type a URL') {
+      const input = aside.querySelector(localizedLabels("input[aria-label='Address']"))
+      const typeUrl = skinText('browser-type-url')
+      if (input && input.placeholder !== typeUrl) {
         if (!('claudeNativePlaceholder' in input.dataset)) input.dataset.claudeNativePlaceholder = input.placeholder
-        input.placeholder = 'Type a URL'
+        input.placeholder = typeUrl
       }
       const empty = aside.querySelector('i.codicon-globe')?.parentElement
       if (empty && !empty.hasAttribute('data-claude-browser-empty')) empty.setAttribute('data-claude-browser-empty', '')
@@ -11384,7 +13891,7 @@ function installClaudeTerminalHeader({ host: api = typeof host === 'undefined' ?
     // header (layout CSS), with expand and close at its end.
     const filesHeader = doc.querySelector("[data-tree-group='grp-files']:not([data-pane-host]) [class*='group/project-header']")
     if (filesHeader) {
-      setAttr(filesHeader, 'data-claude-files-header', 'true')
+      setAttributeIfChanged(filesHeader, 'data-claude-files-header', 'true')
       let actions = filesHeader.querySelector("[data-claude-terminal-header='files-actions']")
       if (!actions) {
         actions = doc.createElement('span')
@@ -11406,12 +13913,15 @@ function installClaudeTerminalHeader({ host: api = typeof host === 'undefined' ?
       try { name = decodeURIComponent((tab.getAttribute('data-tree-tab') || '').replace(/#\d+$/, '').split('/').pop() || '') } catch { name = '' }
       for (const bar of zone.querySelectorAll("div[class~='h-7'][class~='justify-end'][class~='border-b']")) {
         if (bar.dataset.claudeFileName !== name) bar.dataset.claudeFileName = name
-        for (const mode of bar.querySelectorAll(':scope > button')) {
+        for (const mode of bar.querySelectorAll(':scope > button:not([data-claude-edit-done])')) {
           const text = mode.textContent.trim()
-          const kind = /source|forr/i.test(text) ? 'source' : /render|preview|el.n.zet/i.test(text) ? 'rendered' : 'diff'
+          // Hermes names the modes preview.source / preview.renderedPreview / preview.diff.
+          const isMode = (english, key) => hermesTexts(english, key).some(word => word.toLowerCase() === text.toLowerCase())
+          const kind = isMode('Source', 'preview.source') || /source/i.test(text) ? 'source'
+            : isMode('Preview', 'preview.renderedPreview') || /render|preview/i.test(text) ? 'rendered' : 'diff'
           if (mode.dataset.claudeMode !== kind) mode.dataset.claudeMode = kind
           // The active mode carries Hermes' underline class; the CSS reads that.
-          const title = kind === 'source' ? 'View source' : kind === 'rendered' ? 'Preview' : text
+          const title = kind === 'source' ? skinText('View source') : kind === 'rendered' ? skinText('Preview') : text
           // (Hermes' own title is kept to give back on dispose.)
           if (!('claudeNativeTitle' in mode.dataset)) mode.dataset.claudeNativeTitle = mode.getAttribute('title') || ''
           if (mode.title !== title) mode.title = title
@@ -11475,12 +13985,12 @@ function installClaudeTerminalHeader({ host: api = typeof host === 'undefined' ?
   // (The app's first seconds restore the last session's tabs, as a switch does.)
   let switchUntil = 0
   const bootUntil = Date.now() + 5000
-  try { keptClosed = win.localStorage.getItem(KEPT_CLOSED) === '1' } catch { keptClosed = false }
+  keptClosed = readSkinStoredText(win, KEPT_CLOSED) === '1'
   const setKeptClosed = on => {
     keptClosed = on
     // (Closing ends any leave the last opening gave.)
     if (on) allowUntil = 0
-    try { if (on) win.localStorage.setItem(KEPT_CLOSED, '1'); else win.localStorage.removeItem(KEPT_CLOSED) } catch {}
+    writeSkinStoredText(win, KEPT_CLOSED, on ? '1' : null)
   }
   const SUPPRESSED = 'data-claude-browser-suppressed'
   const allowOpen = () => { allowUntil = Date.now() + 5000; setKeptClosed(false); doc.documentElement.removeAttribute(SUPPRESSED) }
@@ -11507,7 +14017,7 @@ function installClaudeTerminalHeader({ host: api = typeof host === 'undefined' ?
       }
       const tab = tabs.find(node => node.getAttribute('aria-selected') !== 'true') || tabs[0]
       passClose = true
-      try { tab.querySelector("button[aria-label='Close']")?.click() } finally { passClose = false }
+      try { tab.querySelector(localizedLabels("button[aria-label='Close']"))?.click() } finally { passClose = false }
       win.setTimeout(step, 200)
     }
     step()
@@ -11617,7 +14127,7 @@ function installClaudeTerminalHeader({ host: api = typeof host === 'undefined' ?
     const webview = doc.querySelector('aside[data-preview-browser="' + win.CSS.escape(id) + '"] webview')
     let url = ''
     try { url = webview?.getURL() || '' } catch { url = '' }
-    tab.querySelector("button[aria-label='Close']")?.click()
+    tab.querySelector(localizedLabels("button[aria-label='Close']"))?.click()
     win.setTimeout(() => {
       if (disposed || browserShown()) return
       doc.querySelector("[data-claude-pane-tool='globe']")?.click()
@@ -11625,7 +14135,7 @@ function installClaudeTerminalHeader({ host: api = typeof host === 'undefined' ?
       let tries = 0
       const go = () => {
         if (disposed) return
-        const input = [...doc.querySelectorAll("aside[data-preview-browser] input[aria-label='Address']")].find(node => node.closest('aside').checkVisibility({ visibilityProperty: true }))
+        const input = [...doc.querySelectorAll(localizedLabels("aside[data-preview-browser] input[aria-label='Address']"))].find(node => node.closest('aside').checkVisibility({ visibilityProperty: true }))
         if (!input) { if (++tries < 20) win.setTimeout(go, 100); return }
         Object.getOwnPropertyDescriptor(win.HTMLInputElement.prototype, 'value').set.call(input, url)
         input.dispatchEvent(new win.Event('input', { bubbles: true }))
@@ -11644,6 +14154,9 @@ function installClaudeTerminalHeader({ host: api = typeof host === 'undefined' ?
   const repairMisplacedFiles = () => {
     const tabs = [...doc.querySelectorAll("[data-tree-group='grp-main']:not([data-pane-host]) > [data-panel-header] [role='tab'][data-tree-tab^='preview-tile:file:']")]
     if (!tabs.length || userDocked()) return
+    // Closing a tab with unsaved edits would drop them: wait for the save
+    // (or a cancel) and try again on a later pass.
+    if (tabs.some(tab => tab.closest('[data-tree-group]')?.querySelector("[data-claude-edit='save']:not(:disabled)"))) return
     const now = Date.now()
     fileRepairs = fileRepairs.filter(time => now - time < 15000)
     if (fileRepairs.length >= 12) return
@@ -11651,20 +14164,19 @@ function installClaudeTerminalHeader({ host: api = typeof host === 'undefined' ?
     // Paths compare in one spelling: a tab names its file as a file:// URL
     // (/C:/a/b on Windows, a second tab of it ending in #2), a tree row by
     // its native path (C:\a\b).
-    const canon = path => String(path || '').replace(/\\/g, '/').replace(/^\/(?=[A-Za-z]:\/)/, '')
     const pathOf = tab => {
       const id = (tab.getAttribute('data-tree-tab') || '').replace(/#\d+$/, '')
       const at = id.indexOf('file://')
       if (at < 0) return ''
-      try { return canon(decodeURIComponent(id.slice(at + 'file://'.length))) } catch { return '' }
+      try { return canonicalPath(decodeURIComponent(id.slice(at + 'file://'.length))) } catch { return '' }
     }
     // The one in front comes back; the rest only leave.
     const reopen = pathOf(tabs.find(tab => tab.getAttribute('aria-selected') === 'true') || tabs[0])
-    for (const tab of tabs) tab.querySelector("button[aria-label='Close']")?.click()
+    for (const tab of tabs) tab.querySelector(localizedLabels("button[aria-label='Close']"))?.click()
     if (!reopen) return
     win.setTimeout(() => {
       if (disposed) return
-      const row = [...doc.querySelectorAll("[data-tree-group='grp-files'] [role='treeitem']")].find(node => canon(node.querySelector('[title]')?.title) === reopen && node.checkVisibility())
+      const row = [...doc.querySelectorAll("[data-tree-group='grp-files'] [role='treeitem']")].find(node => canonicalPath(node.querySelector('[title]')?.title) === reopen && node.checkVisibility())
       if (row) { row.click(); return }
       // A row not on screen (a closed folder, the tree hidden): the tree's
       // own file opener (its onPreviewFile prop), as the file browser uses.
@@ -11678,19 +14190,22 @@ function installClaudeTerminalHeader({ host: api = typeof host === 'undefined' ?
   }
   // Batches only inside regions Hermes redraws all the time (xterm, thread, statusbar, popper, editor, diffs, the session list's rows)
   // never change what this places; they used to wake it many times a second.
-  const outside = records => records.some(record => { const node = record.target.nodeType === 1 ? record.target : record.target.parentElement; return !node?.closest(".xterm, [data-slot='thread'], [data-slot='statusbar'], [data-radix-popper-content-wrapper], .cm-editor, [data-claude-changes-diffs], [data-tree-group='grp-sessions'] *, [contenteditable='true'], textarea") })
-  const observer = new win.MutationObserver(records => { if (outside(records)) schedule() })
-  observer.observe(doc.body, { childList: true, subtree: true, attributes: true, attributeFilter: ['aria-selected', 'aria-pressed', 'value'] })
+  const observer = watchBodyOutsideRegions(win, doc, ".xterm, [data-slot='thread'], [data-slot='statusbar'], [data-radix-popper-content-wrapper], .cm-editor, [data-claude-changes-diffs], [data-tree-group='grp-sessions'] *, [contenteditable='true'], textarea", schedule, { childList: true, subtree: true, attributes: true, attributeFilter: ['aria-selected', 'aria-pressed', 'value'] })
   observer.observe(root, { attributes: true, attributeFilter: ['data-claude-file-joined', 'data-claude-file-over', FILES_VIEW] })
-  tabsResize = typeof win.ResizeObserver === 'function' ? new win.ResizeObserver(() => schedule()) : null
+  const onTabsResize = () => {
+    tabsWidthChanged = true
+    schedule()
+  }
+  tabsResize = typeof win.ResizeObserver === 'function' ? new win.ResizeObserver(onTabsResize) : null
   // The address changes without a DOM change of its own (React keeps the
   // value property); a navigation retitles the tab, and typing fires input.
-  const onAddress = event => { if (event.target?.matches?.("aside[data-preview-browser] input[aria-label='Address']")) schedule() }
+  const onAddress = event => { if (event.target?.matches?.(localizedLabels("aside[data-preview-browser] input[aria-label='Address']"))) schedule() }
   doc.addEventListener('input', onAddress, true)
   doc.addEventListener('focusout', onAddress, true)
   // The pane toggles act on what is on screen; restore the layout first so
   // they see (and toggle) the panes the expanded terminal covers.
-  const onPaneTool = event => { if (expanded() && event.target?.closest?.('[data-claude-pane-tool]')) setExpanded('') }
+  // (The bar's own Show session, + and ⌄ keep or end the expansion themselves.)
+  const onPaneTool = event => { if (expanded() && event.target?.closest?.("[data-claude-pane-tool]:not([data-claude-pane-tool='expand'], [data-claude-pane-tool='add'], [data-claude-pane-tool='tabs'])")) setExpanded('') }
   doc.addEventListener('click', onPaneTool, true)
   // At the limit, + takes no click and explains itself on hover.
   const limited = event => event.target?.closest?.('button[data-claude-tab-limit]')
@@ -11713,7 +14228,7 @@ function installClaudeTerminalHeader({ host: api = typeof host === 'undefined' ?
   }
   for (const type of ['pointerdown', 'mousedown', 'click']) doc.addEventListener(type, onLimitPress, true)
   // Closing the last tab keeps the card, as Claude's does: a page gives way to
-  // a new tab, and a lone new tab stays (the header's × closes the card).
+  // a new tab, and a lone new tab's × closes it to the empty panel.
   const lastTabClose = event => {
     // (The skin's own closes pass: this guard's, and the pane tools' while
     // data-claude-pass-close is on the root.)
@@ -11722,7 +14237,7 @@ function installClaudeTerminalHeader({ host: api = typeof host === 'undefined' ?
     const middle = event.button === 1
     const tab = middle
       ? event.target?.closest?.("[data-claude-browser-strip] [role='tab'][data-tree-tab^='preview-tile:url:']")
-      : event.target?.closest?.("[data-claude-browser-strip] [role='tab'][data-tree-tab^='preview-tile:url:'] button[aria-label='Close']")?.closest("[role='tab']")
+      : event.target?.closest?.(localizedLabels("[data-claude-browser-strip] [role='tab'][data-tree-tab^='preview-tile:url:'] button[aria-label='Close']"))?.closest("[role='tab']")
     const strip = tab?.closest('[data-claude-browser-strip]')
     // Only the browser's own zone: a browser tab sharing a strip with other
     // panes closes as Hermes closes it.
@@ -11733,16 +14248,23 @@ function installClaudeTerminalHeader({ host: api = typeof host === 'undefined' ?
     // open the browser in each. There it closes as Hermes closes it.
     let stored = 'unknown'
     try { const atom = api?.state?.focusedStoredSessionId; if (atom?.get) stored = atom.get() ?? null } catch { stored = 'unknown' }
-    if (stored === null) return
+    // A lone new tab closes as Hermes closes it, and the empty panel takes its
+    // place (the pane tools read this flag on their next pass).
+    if (stored === null || tab.hasAttribute('data-claude-blank')) {
+      if (event.type === (middle ? 'auxclick' : 'click')) {
+        doc.documentElement.setAttribute('data-claude-empty-after-close', '')
+        win.setTimeout(() => doc.documentElement.removeAttribute('data-claude-empty-after-close'), 2000)
+      }
+      return
+    }
     event.preventDefault()
     event.stopImmediatePropagation()
     if (event.type !== (middle ? 'auxclick' : 'click')) return
-    if (tab.hasAttribute('data-claude-blank')) return
     // The same tab becomes a new one: a blank page, its history cleared. (A
     // fresh tab opened beside a closing one loses its anchor, and Hermes then
     // docks it into the main area.)
     const aside = doc.querySelector('aside[data-preview-browser="' + win.CSS.escape((tab.getAttribute('data-tree-tab') || '').slice('preview-tile:'.length)) + '"]')
-    const input = aside?.querySelector("input[aria-label='Address']")
+    const input = aside?.querySelector(localizedLabels("input[aria-label='Address']"))
     const webview = aside?.querySelector('webview')
     if (!input) return
     Object.getOwnPropertyDescriptor(win.HTMLInputElement.prototype, 'value').set.call(input, 'about:blank')
@@ -12119,18 +14641,7 @@ function claudeAnnotatePage() {
 function installClaudeBrowserAnnotate({ document: doc = globalThis.document, window: win = globalThis.window } = {}) {
   const PICKER = "button[aria-label='Annotate']"
   let session = null
-  const glyph = name => {
-    const svg = doc.createElementNS('http://www.w3.org/2000/svg', 'svg')
-    svg.setAttribute('viewBox', '0 0 16 16')
-    svg.setAttribute('fill', 'none')
-    svg.setAttribute('stroke', 'currentColor')
-    svg.setAttribute('stroke-width', '1.25')
-    svg.setAttribute('stroke-linecap', 'round')
-    svg.setAttribute('stroke-linejoin', 'round')
-    svg.setAttribute('aria-hidden', 'true')
-    svg.innerHTML = CLAUDE_ANNOTATE_ICONS[name]
-    return svg
-  }
+  const glyph = name => claudeGlyph(doc, CLAUDE_ANNOTATE_ICONS[name])
   const page = (webview, code) => webview.executeJavaScript(code).catch(() => null)
   const composerTarget = () => [...doc.querySelectorAll('[data-composer-target]')].find(node => !node.closest('[data-pane-hidden]') && node.checkVisibility())?.dataset.composerTarget || 'main'
   const stop = () => {
@@ -12149,13 +14660,14 @@ function installClaudeBrowserAnnotate({ document: doc = globalThis.document, win
     const bar = doc.createElement('div')
     bar.setAttribute('data-claude-annotate-bar', '')
     bar.setAttribute('role', 'toolbar')
-    bar.setAttribute('aria-label', 'Annotate')
+    bar.setAttribute('aria-label', skinText('Annotate'))
     const s = { aside, webview, bar, state: null, menu: null, timer: 0 }
     session = s
     aside.setAttribute('data-claude-annotating', '')
     const set = patch => page(webview, 'window.__claudeAnnotate && window.__claudeAnnotate.set(' + JSON.stringify(patch) + ')').then(sync)
-    const button = (name, label, onClick, extra) => {
+    const button = (name, englishLabel, onClick, extra) => {
       const node = doc.createElement('button')
+      const label = skinText(englishLabel)
       node.type = 'button'
       node.setAttribute('aria-label', label)
       node.title = label
@@ -12200,7 +14712,7 @@ function installClaudeBrowserAnnotate({ document: doc = globalThis.document, win
     const shapeLead = doc.createElement('span')
     const shapeButton = button('shape', 'Shapes', node => {
       if (s.state?.tool !== 'shape') set({ tool: 'shape' })
-      openMenu(node, CLAUDE_ANNOTATE_SHAPES.map(([value, label]) => ({ label, text: label, lead: glyph(value), checked: s.state?.shape === value, pick: () => set({ tool: 'shape', shape: value }) })))
+      openMenu(node, CLAUDE_ANNOTATE_SHAPES.map(([value, englishLabel]) => ({ label: skinText(englishLabel), text: skinText(englishLabel), lead: glyph(value), checked: s.state?.shape === value, pick: () => set({ tool: 'shape', shape: value }) })))
     }, chevron(shapeLead))
     const text = button('text', 'Text', () => set({ tool: 'text' }))
     const colorDot = dot()
@@ -12210,7 +14722,7 @@ function installClaudeBrowserAnnotate({ document: doc = globalThis.document, win
     const add = doc.createElement('button')
     add.type = 'button'
     add.dataset.claudeAnnotateAdd = ''
-    add.textContent = 'Add to chat'
+    add.textContent = skinText('Add to chat')
     add.addEventListener('click', event => { event.preventDefault(); event.stopPropagation(); addToChat() })
     const close = button('close', 'Stop annotating', stop)
     const sep = () => { const d = doc.createElement('span'); d.setAttribute('data-claude-annotate-sep', ''); return d }
@@ -12282,7 +14794,7 @@ function installClaudeBrowserAnnotate({ document: doc = globalThis.document, win
   }
   // The bar's picker is the door: ours, not Hermes' comment mode.
   const onPicker = event => {
-    const picker = event.target?.closest?.(PICKER)
+    const picker = event.target?.closest?.(localizedLabels(PICKER))
     const aside = picker?.closest('aside[data-preview-browser]')
     if (!aside) return
     event.preventDefault()
@@ -12297,6 +14809,43 @@ function installClaudeBrowserAnnotate({ document: doc = globalThis.document, win
     stop()
     for (const type of ['pointerdown', 'mousedown', 'click']) doc.removeEventListener(type, onPicker, true)
   }
+}
+
+// The Files tree's own file opener (its onPreviewFile prop) and the folder it
+// shows, from its React fiber; null while the tree is not mounted.
+function claudeFileTree(doc) {
+  const element = doc.querySelector("[data-tree-group='grp-files']:not([data-pane-host]) [data-project-tree]")
+  const key = element && Object.keys(element).find(name => name.startsWith('__reactFiber$'))
+  for (let fiber = key ? element[key] : null, depth = 0; fiber && depth < 8; fiber = fiber.return, depth++) {
+    const props = fiber.memoizedProps
+    if (props && typeof props.onPreviewFile === 'function') return { open: props.onPreviewFile, cwd: typeof props.cwd === 'string' ? props.cwd : '' }
+  }
+  return null
+}
+
+// Opens a file in the Files card, as Claude does: the Files tool is pressed
+// first when it is not, then the tree opens the file (a relative path from the
+// tree's folder). True when opening could start, i.e. the tree or its tool is there.
+// onUnavailable runs when the tree never appears (a session with no folder).
+function claudeOpenFileInFiles(doc, win, path, onUnavailable) {
+  const tool = doc.querySelector("[data-claude-pane-tool='folder']")
+  if (!path || (!tool && !claudeFileTree(doc))) return false
+  const waitFor = (test, ms) => new Promise(resolve => {
+    const end = Date.now() + ms
+    const tick = () => { const value = test(); if (value || Date.now() > end) resolve(value || null); else win.setTimeout(tick, 60) }
+    tick()
+  })
+  ;(async () => {
+    if (tool && tool.getAttribute('aria-pressed') !== 'true') {
+      tool.click()
+      await waitFor(() => tool.getAttribute('aria-pressed') === 'true', 4000)
+    }
+    const tree = await waitFor(() => claudeFileTree(doc), 5000)
+    if (!tree) { onUnavailable?.(); return }
+    const isAbsolute = /^(~|([a-zA-Z]:)?[\\/])/.test(path) || !tree.cwd
+    tree.open(isAbsolute ? path : tree.cwd.replace(/[\\/]+$/, '') + '/' + path)
+  })()
+  return true
 }
 
 function installClaudeFileBrowser({ document: doc = globalThis.document, window: win = globalThis.window } = {}) {
@@ -12316,10 +14865,11 @@ function installClaudeFileBrowser({ document: doc = globalThis.document, window:
   // restarts: Hermes keeps them on until someone turns them off).
   const IGNORED_ON = 'claude-skin:files-ignored-on'
   const ignoredOn = new Set()
-  try { for (const folder of JSON.parse(win.localStorage.getItem(IGNORED_ON) || '[]')) if (typeof folder === 'string') ignoredOn.add(folder) } catch { ignoredOn.clear() }
+  const ignoredOff = new Set()
+  try { for (const folder of JSON.parse(readSkinStoredText(win, IGNORED_ON) || '[]')) if (typeof folder === 'string') ignoredOn.add(folder) } catch { ignoredOn.clear() }
   const settings = (() => {
     let stored = {}
-    try { stored = JSON.parse(win.localStorage?.getItem(CLAUDE_FILES_SETTINGS_KEY) || '{}') || {} } catch { stored = {} }
+    try { stored = JSON.parse(readSkinStoredText(win, CLAUDE_FILES_SETTINGS_KEY) || '{}') || {} } catch { stored = {} }
     return { ...CLAUDE_FILES_DEFAULTS, ...stored }
   })()
   // The file's path row and editor belong together: the nearest of each.
@@ -12456,28 +15006,16 @@ function installClaudeFileBrowser({ document: doc = globalThis.document, window:
     }
     if (changes.length) view.dispatch({ changes, userEvent: back ? 'delete.dedent' : 'input.indent' })
   }
-  const canon = path => String(path || '').replace(/\\/g, '/').replace(/^\/(?=[A-Za-z]:\/)/, '')
   const tabPath = tab => {
     let id = (tab.getAttribute('data-tree-tab') || '').replace(/#\d+$/, '').slice('preview-tile:file:'.length)
     try { id = decodeURIComponent(id) } catch { /* keep it raw */ }
     // Hermes may scope the id to a session: preview-tile:file:<session>:file://…
     const at = id.indexOf('file://')
-    return canon(at >= 0 ? id.slice(at + 'file://'.length) : id)
+    return canonicalPath(at >= 0 ? id.slice(at + 'file://'.length) : id)
   }
   const fileTabs = () => [...doc.querySelectorAll(FILE_TAB)]
-  const tabFor = path => { const want = canon(path); return fileTabs().find(tab => tabPath(tab) === want) || null }
-  const glyph = name => {
-    const svg = doc.createElementNS('http://www.w3.org/2000/svg', 'svg')
-    svg.setAttribute('viewBox', '0 0 16 16')
-    svg.setAttribute('fill', 'none')
-    svg.setAttribute('stroke', 'currentColor')
-    svg.setAttribute('stroke-width', '1.25')
-    svg.setAttribute('stroke-linecap', 'round')
-    svg.setAttribute('stroke-linejoin', 'round')
-    svg.setAttribute('aria-hidden', 'true')
-    svg.innerHTML = CLAUDE_FILE_ICONS[name]
-    return svg
-  }
+  const tabFor = path => { const want = canonicalPath(path); return fileTabs().find(tab => tabPath(tab) === want) || null }
+  const glyph = name => claudeGlyph(doc, CLAUDE_FILE_ICONS[name])
   const waitFor = (test, ms = 4000) => new Promise(resolve => {
     const end = Date.now() + ms
     const tick = () => {
@@ -12488,7 +15026,7 @@ function installClaudeFileBrowser({ document: doc = globalThis.document, window:
     tick()
   })
   const keepOpen = path => {
-    const key = canon(path)
+    const key = canonicalPath(path)
     keep.set(key, Date.now())
     win.setTimeout(() => { if (Date.now() - (keep.get(key) || 0) >= 2500) keep.delete(key) }, 2600)
     const tab = tabFor(path)
@@ -12503,21 +15041,13 @@ function installClaudeFileBrowser({ document: doc = globalThis.document, window:
     const id = tab.getAttribute('data-tree-tab')
     // A double-clicked file still replaces the preview tab, as its own tab.
     const previous = previewTab
-    previewTab = keep.has(canon(path)) || !settings.previewTabs ? '' : id
-    if (previous && previous !== id) fileTabs().find(other => other.getAttribute('data-tree-tab') === previous)?.querySelector("button[aria-label='Close']")?.click()
+    previewTab = keep.has(canonicalPath(path)) || !settings.previewTabs ? '' : id
+    if (previous && previous !== id) fileTabs().find(other => other.getAttribute('data-tree-tab') === previous)?.querySelector(localizedLabels("button[aria-label='Close']"))?.click()
     schedule()
   }
   // The tree's own file opener (its onPreviewFile prop), for files that are
   // not on screen in the tree, and the folder it shows.
-  const tree = () => {
-    const element = doc.querySelector("[data-tree-group='grp-files']:not([data-pane-host]) [data-project-tree]")
-    const key = element && Object.keys(element).find(name => name.startsWith('__reactFiber$'))
-    for (let fiber = key ? element[key] : null, depth = 0; fiber && depth < 8; fiber = fiber.return, depth++) {
-      const props = fiber.memoizedProps
-      if (props && typeof props.onPreviewFile === 'function') return { open: props.onPreviewFile, cwd: typeof props.cwd === 'string' ? props.cwd : '' }
-    }
-    return null
-  }
+  const tree = () => claudeFileTree(doc)
   const openFile = path => {
     const opener = tree()
     if (!opener) return
@@ -12538,7 +15068,7 @@ function installClaudeFileBrowser({ document: doc = globalThis.document, window:
     index = own
     const bridge = win.hermesDesktop
     if (!bridge || !folder) { own.done = true; return own }
-    const base = canon(folder).replace(/\/$/, '')
+    const base = canonicalPath(folder).replace(/\/$/, '')
     ;(async () => {
       // A folder the desktop bridge can read is local; otherwise it lives on
       // the remote backend and the gateway lists it.
@@ -12564,7 +15094,7 @@ function installClaudeFileBrowser({ document: doc = globalThis.document, window:
             if (!name) continue
             const path = String(entry.path || String(dir).replace(/[\\/]$/, '') + '/' + name)
             if (entry.isDirectory) { if (!CLAUDE_FILTER_SKIP.has(name)) queue.push(path); continue }
-            const full = canon(path)
+            const full = canonicalPath(path)
             const rel = full.startsWith(base + '/') ? full.slice(base.length + 1) : full
             own.files.push({ path, name, rel, lower: rel.toLowerCase(), lowerName: name.toLowerCase() })
           }
@@ -12619,8 +15149,8 @@ function installClaudeFileBrowser({ document: doc = globalThis.document, window:
       return row
     })
     const note = text => { const node = doc.createElement('div'); node.setAttribute('data-claude-results-note', ''); node.textContent = text; return node }
-    if (!index?.done) rows.push(note('Searching…'))
-    else if (!results.length) rows.push(note('No matching files'))
+    if (!index?.done) rows.push(note(skinText('Searching…')))
+    else if (!results.length) rows.push(note(skinText('No matching files')))
     box.replaceChildren(...rows)
     box.querySelector("[aria-selected='true']")?.scrollIntoView({ block: 'nearest' })
   }
@@ -12638,8 +15168,8 @@ function installClaudeFileBrowser({ document: doc = globalThis.document, window:
     field.setAttribute('data-claude-tree-filter', '')
     const input = doc.createElement('input')
     input.type = 'text'
-    input.placeholder = 'Filter files…'
-    input.setAttribute('aria-label', 'Filter files')
+    input.placeholder = skinText('Filter files…')
+    input.setAttribute('aria-label', skinText('Filter files'))
     input.spellcheck = false
     input.addEventListener('input', () => setQuery(input.value))
     input.addEventListener('keydown', event => {
@@ -12703,7 +15233,7 @@ function installClaudeFileBrowser({ document: doc = globalThis.document, window:
         list = doc.createElement('div')
         list.setAttribute('data-claude-tree-results', '')
         list.setAttribute('role', 'listbox')
-        list.setAttribute('aria-label', 'Matching files')
+        list.setAttribute('aria-label', skinText('Matching files'))
         if (query) field.querySelector('input').value = query
       }
       if (projectTree.previousElementSibling !== list || list.previousElementSibling !== field) projectTree.before(field, list)
@@ -12724,8 +15254,8 @@ function installClaudeFileBrowser({ document: doc = globalThis.document, window:
           // (Hermes' own title and label are kept to give back on dispose.)
           if (!('claudeNativeTitle' in control.dataset)) control.dataset.claudeNativeTitle = control.getAttribute('title') || ''
           if (!('claudeNativeLabel' in control.dataset)) control.dataset.claudeNativeLabel = control.getAttribute('aria-label') || ''
-          control.title = 'Edit'
-          control.setAttribute('aria-label', 'Edit')
+          control.title = skinText('Edit')
+          control.setAttribute('aria-label', control.title)
         }
       }
       // Saved by Ctrl+S or auto save: back into the editor, where it was.
@@ -12747,11 +15277,22 @@ function installClaudeFileBrowser({ document: doc = globalThis.document, window:
         if (entry && entry.compartment.get(entry.view.state) === undefined) entry = null
         if (!entry) { entry = setupEditor(editor); if (entry) editors.set(editor, entry) }
         const content = editor.querySelector('.cm-content')
-        if (content) {
-          const font = win.getComputedStyle(content)
+        if (content && !editor.style.getPropertyValue('--cs-space-width')) {
           const probe = doc.createElement('canvas').getContext?.('2d')
-          if (probe && !editor.style.getPropertyValue('--cs-space-width')) { probe.font = font.fontStyle + ' ' + font.fontWeight + ' ' + font.fontSize + ' ' + font.fontFamily; editor.style.setProperty('--cs-space-width', probe.measureText(' ').width + 'px') }
-          editor.style.setProperty('--cs-editor-height', editor.querySelector('.cm-scroller')?.clientHeight + 'px')
+          if (probe) {
+            const font = win.getComputedStyle(content)
+            probe.font = font.fontStyle + ' ' + font.fontWeight + ' ' + font.fontSize + ' ' + font.fontFamily
+            editor.style.setProperty('--cs-space-width', probe.measureText(' ').width + 'px')
+          }
+        }
+        const scroller = editor.querySelector('.cm-scroller')
+        if (scroller && resizer && !watched.has(scroller)) {
+          watched.add(scroller)
+          resizer.observe(scroller)
+        }
+        if (scroller && settings.scrollPastEnd) {
+          const height = scroller.clientHeight + 'px'
+          if (editor.style.getPropertyValue('--cs-editor-height') !== height) editor.style.setProperty('--cs-editor-height', height)
         }
       }
       if (bar.closest('[data-pane-hidden]')) continue
@@ -12765,7 +15306,7 @@ function installClaudeFileBrowser({ document: doc = globalThis.document, window:
           done = doc.createElement('button')
           done.type = 'button'
           done.dataset.claudeEditDone = name
-          done.title = markdown ? 'Preview' : 'Done'
+          done.title = markdown ? skinText('Preview') : skinText('done')
           done.setAttribute('aria-label', done.title)
           done.append(glyph(name))
           done.addEventListener('click', event => {
@@ -12793,9 +15334,9 @@ function installClaudeFileBrowser({ document: doc = globalThis.document, window:
     // on dispose; a folder already on is the user's own choice.
     const eye = doc.querySelector("[data-claude-files-header] > button[aria-pressed='false']:has(.codicon-eye-closed)")
     const folder = eye && tree()?.cwd
-    if (folder) {
+    if (folder && !ignoredOff.has(folder)) {
       ignoredOn.add(folder)
-      try { win.localStorage.setItem(IGNORED_ON, JSON.stringify([...ignoredOn])) } catch {}
+      writeSkinStoredText(win, IGNORED_ON, JSON.stringify([...ignoredOn]))
       eye.click()
     }
   }
@@ -12825,9 +15366,9 @@ function installClaudeFileBrowser({ document: doc = globalThis.document, window:
       name.textContent = row.title
       const close = doc.createElement('button')
       close.type = 'button'
-      close.setAttribute('aria-label', 'Close ' + row.title)
+      close.setAttribute('aria-label', skinText('close-named', row.title))
       close.append(glyph('close'))
-      close.addEventListener('click', event => { event.preventDefault(); event.stopPropagation(); closeTabList(); tab.querySelector("button[aria-label='Close']")?.click() })
+      close.addEventListener('click', event => { event.preventDefault(); event.stopPropagation(); closeTabList(); tab.querySelector(localizedLabels("button[aria-label='Close']"))?.click() })
       row.append(icon, name, close)
       // Hermes selects a tab on its press.
       row.addEventListener('click', () => {
@@ -12858,10 +15399,10 @@ function installClaudeFileBrowser({ document: doc = globalThis.document, window:
         more = doc.createElement('button')
         more.type = 'button'
         more.setAttribute('data-claude-tab-more', '')
-        more.setAttribute('aria-label', 'More tabs')
+        more.setAttribute('aria-label', skinText('More tabs'))
         more.setAttribute('aria-haspopup', 'menu')
         more.setAttribute('aria-expanded', 'false')
-        more.title = 'More tabs'
+        more.title = skinText('More tabs')
         more.append(glyph('chevronDown'))
         more.addEventListener('pointerdown', event => event.stopPropagation())
         more.addEventListener('click', event => { event.preventDefault(); event.stopPropagation(); openTabList(more) })
@@ -12961,7 +15502,7 @@ function installClaudeFileBrowser({ document: doc = globalThis.document, window:
     const next = event.relatedTarget
     if (!editor || editor.contains(next)) return
     const bar = barFor(editor)
-    if (!bar || bar.contains(next) || next?.closest?.("[data-claude-files-menu], [data-claude-terminal-action='more'], [role='tab'] button[aria-label='Close']")) return
+    if (!bar || bar.contains(next) || next?.closest?.(localizedLabels("[data-claude-files-menu], [data-claude-terminal-action='more'], [role='tab'] button[aria-label='Close']"))) return
     // (Left for another window, the editor takes the focus back, so it has it when the window does.)
     win.setTimeout(() => { if (bar.isConnected && editor.isConnected && !(reopenBar && Date.now() - reopenEditor < 5000)) saveEditor(bar, editor, !doc.hasFocus()) }, 120)
   }
@@ -12969,7 +15510,7 @@ function installClaudeFileBrowser({ document: doc = globalThis.document, window:
   let closing = false
   const onTabClose = event => {
     if (closing || !settings.autoSave) return
-    const close = event.target?.closest?.(FILE_TAB + " button[aria-label='Close']")
+    const close = event.target?.closest?.(FILE_TAB + localizedLabels(" button[aria-label='Close']"))
     const tab = close?.closest(FILE_TAB)
     if (!tab || tab.getAttribute('aria-selected') !== 'true') return
     const bar = [...(tab.closest('[data-tree-group]')?.querySelectorAll('[data-claude-file-name]') || [])].find(node => !node.closest('[data-pane-hidden]'))
@@ -12994,10 +15535,11 @@ function installClaudeFileBrowser({ document: doc = globalThis.document, window:
   // xterm's runtime options; Copy on select copies through the clipboard.
   const terminalSettings = (() => {
     let stored = {}
-    try { stored = JSON.parse(win.localStorage?.getItem(CLAUDE_TERMINAL_SETTINGS_KEY) || '{}') || {} } catch { stored = {} }
+    try { stored = JSON.parse(readSkinStoredText(win, CLAUDE_TERMINAL_SETTINGS_KEY) || '{}') || {} } catch { stored = {} }
     return { ...CLAUDE_TERMINAL_DEFAULTS, ...stored }
   })()
   const terminals = new Map()
+  const readOnlyTerminals = new WeakSet()
   const terminalOf = element => {
     for (let node = element, up = 0; node && up < 8; node = node.parentElement, up++) {
       const key = Object.keys(node).find(name => name.startsWith('__reactFiber$'))
@@ -13014,8 +15556,10 @@ function installClaudeFileBrowser({ document: doc = globalThis.document, window:
     for (const element of doc.querySelectorAll('.xterm')) {
       let term = terminals.get(element)
       if (!term) {
-        term = terminalOf(element)
         // Only shells: Hermes' read-only log views keep their own options.
+        if (readOnlyTerminals.has(element)) continue
+        term = terminalOf(element)
+        if (term?.options.disableStdin) readOnlyTerminals.add(element)
         if (!term || term.options.disableStdin) continue
         terminals.set(element, term)
         term.__claudeOriginal ??= { cursorStyle: term.options.cursorStyle, cursorBlink: term.options.cursorBlink, scrollback: term.options.scrollback }
@@ -13038,12 +15582,12 @@ function installClaudeFileBrowser({ document: doc = globalThis.document, window:
     for (const element of [...terminals.keys()]) if (!element.isConnected) terminals.delete(element)
   }
   const applyTerminalSettings = () => {
-    try { win.localStorage?.setItem(CLAUDE_TERMINAL_SETTINGS_KEY, JSON.stringify(terminalSettings)) } catch { /* storage off */ }
+    writeSkinStoredText(win, CLAUDE_TERMINAL_SETTINGS_KEY, JSON.stringify(terminalSettings))
     applyTerminals()
   }
   const terminalItems = () => {
     const styles = [['block', 'Block'], ['bar', 'Bar'], ['underline', 'Underline']]
-    const lines = size => size.toLocaleString('en-US') + ' lines'
+    const lines = size => skinText('lines', size.toLocaleString(skinIntlLocale()))
     return [
       { label: 'Cursor style', value: styles.find(([key]) => key === terminalSettings.cursorStyle)?.[1] || 'Block',
         sub: styles.map(([key, label]) => ({ label, checked: terminalSettings.cursorStyle === key, onSelect: () => { terminalSettings.cursorStyle = key; applyTerminalSettings() } })) },
@@ -13054,7 +15598,7 @@ function installClaudeFileBrowser({ document: doc = globalThis.document, window:
     ]
   }
   const applySettings = () => {
-    try { win.localStorage?.setItem(CLAUDE_FILES_SETTINGS_KEY, JSON.stringify(settings)) } catch { /* storage off */ }
+    writeSkinStoredText(win, CLAUDE_FILES_SETTINGS_KEY, JSON.stringify(settings))
     root.toggleAttribute('data-claude-tree-left', settings.treePosition === 'left')
     root.toggleAttribute('data-claude-autosave', Boolean(settings.autoSave))
     root.toggleAttribute('data-claude-scroll-past-end', Boolean(settings.scrollPastEnd))
@@ -13081,13 +15625,13 @@ function installClaudeFileBrowser({ document: doc = globalThis.document, window:
     if (item.disabled) row.setAttribute('aria-disabled', 'true')
     row.tabIndex = -1
     const label = doc.createElement('span')
-    label.textContent = item.label
+    label.textContent = skinText(item.label)
     row.append(label)
     const tail = doc.createElement('span')
     tail.dataset.claudeMenuTail = ''
     if (item.checked) { const check = glyph('check'); check.dataset.claudeMenuCheck = ''; tail.append(check) }
     if (item.hint) { const hint = doc.createElement('span'); hint.dataset.claudeMenuHint = ''; hint.textContent = item.hint; tail.append(hint) }
-    if (item.value) { const value = doc.createElement('span'); value.dataset.claudeMenuHint = ''; value.textContent = item.value; tail.append(value) }
+    if (item.value) { const value = doc.createElement('span'); value.dataset.claudeMenuHint = ''; value.textContent = skinText(item.value); tail.append(value) }
     if (item.sub) { tail.append(glyph('chevron')); row.setAttribute('aria-haspopup', 'menu') }
     row.append(tail)
     const openSub = () => {
@@ -13130,8 +15674,22 @@ function installClaudeFileBrowser({ document: doc = globalThis.document, window:
   const menuItems = () => {
     const view = root.getAttribute('data-claude-files-view')
     const positions = [['auto', 'Automatic'], ['left', 'Left'], ['right', 'Right']]
+    const eye = doc.querySelector("[data-claude-files-header] > button:has(.codicon-eye, .codicon-eye-closed), [data-tree-group='grp-files']:not([data-pane-host]) [class*='group/project-header'] > button:has(.codicon-eye, .codicon-eye-closed)")
     return [
       { label: 'Show file tree', checked: view !== 'file' && view !== 'empty', hint: 'Ctrl+Shift+Y', onSelect: () => root.dispatchEvent(new win.CustomEvent('claude-tree-toggle')) },
+      ...(eye ? [{
+        label: 'Show gitignored files',
+        checked: eye.getAttribute('aria-pressed') === 'true',
+        onSelect: () => {
+          eye.click()
+          const on = eye.getAttribute('aria-pressed') === 'true'
+          const folder = tree()?.cwd
+          if (!folder) return
+          if (on) { ignoredOff.delete(folder); ignoredOn.add(folder) }
+          else { ignoredOff.add(folder); ignoredOn.delete(folder) }
+          writeSkinStoredText(win, IGNORED_ON, JSON.stringify([...ignoredOn]))
+        }
+      }] : []),
       { label: 'File tree position', value: positions.find(([key]) => key === settings.treePosition)?.[1] || 'Automatic',
         sub: positions.map(([key, label]) => ({ label, checked: settings.treePosition === key, onSelect: () => { settings.treePosition = key; applySettings() } })) },
       '-',
@@ -13153,9 +15711,9 @@ function installClaudeFileBrowser({ document: doc = globalThis.document, window:
   // (Claude's built-in-browser, auto-verify, allowed-sites and cookie
   // settings have no Hermes counterpart and are left out.)
   const browserNow = () => [...doc.querySelectorAll('aside[data-preview-browser]')].find(node => node.checkVisibility({ visibilityProperty: true })) || null
-  const browserPress = (aside, label) => aside?.querySelector('button[aria-label="' + label + '"]')?.click()
+  const browserPress = (aside, label) => aside?.querySelector(localizedLabels('button[aria-label="' + label + '"]'))?.click()
   const browserGo = (aside, url) => {
-    const input = aside?.querySelector("input[aria-label='Address']")
+    const input = aside?.querySelector(localizedLabels("input[aria-label='Address']"))
     if (!input) return
     input.focus()
     Object.getOwnPropertyDescriptor(win.HTMLInputElement.prototype, 'value').set.call(input, url)
@@ -13168,15 +15726,16 @@ function installClaudeFileBrowser({ document: doc = globalThis.document, window:
     const webview = aside?.querySelector('webview')
     let url = ''
     try { url = webview?.getURL?.() || '' } catch { url = '' }
-    url = url || aside?.querySelector("input[aria-label='Address']")?.value || ''
+    url = url || aside?.querySelector(localizedLabels("input[aria-label='Address']"))?.value || ''
     const page = Boolean(url) && url !== 'about:blank'
     const viewport = aside?.getAttribute('data-claude-viewport') || 'responsive'
-    const consoleOn = aside?.querySelector("button[aria-label$='preview console']")?.getAttribute('aria-pressed') === 'true'
-    const devTools = aside?.querySelector("button[aria-label$='preview DevTools']")
-    const popIn = aside?.querySelector("button[aria-label='Pop in']")
+    const popOut = aside?.querySelector(localizedLabels("button[aria-label='Pop out']"))
+    const popIn = aside?.querySelector(localizedLabels("button[aria-label='Pop in']"))
+    const devToolsOpen = aside?.querySelector(localizedLabels("button[aria-label='Hide preview DevTools']"))
+    const devToolsClosed = aside?.querySelector(localizedLabels("button[aria-label='Open preview DevTools']"))
     return [
       { label: 'Open in browser', disabled: !page, onSelect: () => { void win.hermesDesktop?.openExternal?.(url) } },
-      { label: 'Copy URL', disabled: !page, onSelect: () => browserPress(aside, 'Copy URL') },
+      { label: 'Copy link', disabled: !page, onSelect: () => browserPress(aside, 'Copy URL') },
       { label: 'Save screenshot', disabled: !page || typeof webview?.capturePage !== 'function', onSelect: async () => {
         try { const image = await webview.capturePage(); await win.hermesDesktop?.saveImageFromUrl?.(image.toDataURL()) } catch { /* the page went away */ }
       } },
@@ -13194,10 +15753,9 @@ function installClaudeFileBrowser({ document: doc = globalThis.document, window:
           aside.style.setProperty('--cs-viewport-width', width + 'px')
           aside.style.setProperty('--cs-viewport-height', height + 'px')
         } })) },
-      { label: consoleOn ? 'Hide console' : 'Show console', disabled: !aside, onSelect: () => browserPress(aside, consoleOn ? 'Hide preview console' : 'Show preview console') },
       '-',
-      { label: popIn ? 'Pop in' : 'Pop out', disabled: !aside, onSelect: () => browserPress(aside, popIn ? 'Pop in' : 'Pop out') },
-      { label: devTools?.getAttribute('aria-pressed') === 'true' ? 'Close DevTools' : 'Open DevTools', disabled: !devTools, onSelect: () => devTools?.click() }
+      { label: popIn ? 'Pop in' : 'Pop out', disabled: !(popIn || popOut), onSelect: () => (popIn || popOut)?.click() },
+      { label: 'DevTools', checked: Boolean(devToolsOpen), disabled: !(devToolsOpen || devToolsClosed), onSelect: () => (devToolsOpen || devToolsClosed)?.click() }
     ]
   }
   const onMenu = event => {
@@ -13247,13 +15805,10 @@ function installClaudeFileBrowser({ document: doc = globalThis.document, window:
     event.stopPropagation()
   }
   // Hermes' tree refresh also refreshes the filter's listing.
-  const onRefresh = event => { if (event.target?.closest?.("[data-claude-files-header] button[aria-label='Refresh tree']")) index = null }
-  // Batches only inside regions Hermes redraws all the time (xterm, thread, statusbar, popper, diffs, the session list's rows)
-  // never change what this places; they used to wake it many times a second. (Not .cm-editor:
-  // its redraws keep --cs-editor-height current.)
-  const outside = records => records.some(record => { const node = record.target.nodeType === 1 ? record.target : record.target.parentElement; return !node?.closest(".xterm, [data-slot='thread'], [data-slot='statusbar'], [data-radix-popper-content-wrapper], [data-claude-changes-diffs], [data-tree-group='grp-sessions'] *, [contenteditable='true'], textarea") })
-  const observer = new win.MutationObserver(records => { if (outside(records)) schedule() })
-  observer.observe(doc.body, { childList: true, subtree: true, attributes: true, attributeFilter: ['aria-selected', 'disabled', 'data-claude-file-name'] })
+  const onRefresh = event => { if (event.target?.closest?.(localizedLabels("[data-claude-files-header] button[aria-label='Refresh tree']"))) index = null }
+  // Batches only inside regions Hermes redraws all the time (xterm, thread, statusbar, popper, editor, diffs, the session list's rows)
+  // never change what this places; they used to wake it many times a second.
+  const observer = watchBodyOutsideRegions(win, doc, ".xterm, [data-slot='thread'], [data-slot='statusbar'], [data-radix-popper-content-wrapper], .cm-editor, [data-claude-changes-diffs], [data-tree-group='grp-sessions'] *, [contenteditable='true'], textarea", schedule, { childList: true, subtree: true, attributes: true, attributeFilter: ['aria-selected', 'disabled', 'data-claude-file-name'] })
   observer.observe(root, { attributes: true, attributeFilter: ['data-claude-files-view'] })
   doc.addEventListener('click', onTreeClick, true)
   doc.addEventListener('click', onSourceClick, true)
@@ -13269,9 +15824,34 @@ function installClaudeFileBrowser({ document: doc = globalThis.document, window:
   root.addEventListener('claude-files-menu', onMenu)
   root.addEventListener('claude-terminal-menu', onMenu)
   root.addEventListener('claude-browser-menu', onMenu)
+  const onStoredSettingsChanged = event => {
+    const key = event?.detail?.key
+    if (key === CLAUDE_FILES_SETTINGS_KEY) {
+      let stored = {}
+      try { stored = JSON.parse(readSkinStoredText(win, CLAUDE_FILES_SETTINGS_KEY) || '{}') || {} } catch { stored = {} }
+      Object.assign(settings, CLAUDE_FILES_DEFAULTS, stored)
+      applySettings()
+    } else if (key === CLAUDE_TERMINAL_SETTINGS_KEY) {
+      let stored = {}
+      try { stored = JSON.parse(readSkinStoredText(win, CLAUDE_TERMINAL_SETTINGS_KEY) || '{}') || {} } catch { stored = {} }
+      Object.assign(terminalSettings, CLAUDE_TERMINAL_DEFAULTS, stored)
+      applyTerminals()
+    }
+  }
+  win.addEventListener(skinSettingsChangedEvent(), onStoredSettingsChanged)
+  // Its menus are written when they open: one open across a switch closes.
+  const stopLanguage = onSkinLanguageChange(win, () => {
+    closeMenu()
+    for (const input of doc.querySelectorAll('[data-claude-tree-filter] > input')) {
+      input.placeholder = skinText('Filter files…')
+      input.setAttribute('aria-label', skinText('Filter files'))
+    }
+  })
   applySettings()
   place()
   return () => {
+    win.removeEventListener(skinSettingsChangedEvent(), onStoredSettingsChanged)
+    stopLanguage()
     closeMenu()
     closeTabList()
     resizer?.disconnect()
@@ -13315,7 +15895,7 @@ function installClaudeFileBrowser({ document: doc = globalThis.document, window:
     if (eye) {
       eye.click()
       ignoredOn.delete(folder)
-      try { win.localStorage.setItem(IGNORED_ON, JSON.stringify([...ignoredOn])) } catch {}
+      writeSkinStoredText(win, IGNORED_ON, JSON.stringify([...ignoredOn]))
     }
     // Hermes' pencil as it was.
     const giveBack = (node, name, value) => { if (value) node.setAttribute(name, value); else node.removeAttribute(name) }
@@ -13344,7 +15924,7 @@ const CLAUDE_CHANGES_ICONS = {
   check: '<path d="M3.5 8.25 6.5 11.25 12.5 4.75"/>',
   search: '<circle cx="7" cy="7" r="4.25"/><path d="M10.25 10.25 13.25 13.25"/>',
   list: '<path d="M6.25 4.5h6.5M6.25 8h6.5M6.25 11.5h6.5"/><circle cx="3.5" cy="4.5" r=".9" fill="currentColor" stroke="none"/><circle cx="3.5" cy="8" r=".9" fill="currentColor" stroke="none"/><circle cx="3.5" cy="11.5" r=".9" fill="currentColor" stroke="none"/>',
-  more: '<circle cx="3.75" cy="8" r=".95" fill="currentColor" stroke="none"/><circle cx="8" cy="8" r=".95" fill="currentColor" stroke="none"/><circle cx="12.25" cy="8" r=".95" fill="currentColor" stroke="none"/>',
+  more: '<circle cx="8" cy="3.75" r=".95" fill="currentColor" stroke="none"/><circle cx="8" cy="8" r=".95" fill="currentColor" stroke="none"/><circle cx="8" cy="12.25" r=".95" fill="currentColor" stroke="none"/>',
   expand: '<path d="M9.5 2.75h3.75V6.5M13.25 2.75 9.25 6.75M6.5 13.25H2.75V9.5M2.75 13.25l4-4"/>',
   collapse: '<path d="M13.25 2.75l-4 4M9.25 3.5v3.25h3.25M2.75 13.25l4-4M6.75 12.5V9.25H3.5"/>',
   close: '<path d="M4 4l8 8M12 4l-8 8"/>',
@@ -13361,29 +15941,15 @@ const CLAUDE_BUILD_FILE = /(^|\/)BUILD(\.bazel)?$|(^|\/)WORKSPACE(\.bazel|\.bzlm
 const CLAUDE_TEST_FILE = /(^|\/)__(tests|snapshots)__\/|[._](test|spec)\.[^/]+$|(^|\/)test_[^/]*\.py$|\.snap$|\.stories\.[jt]sx?$|(^|\/)conftest\.py$|Tests?\.(swift|kt|java)$|_unittest\.(cc|cpp)$|(^|\/|_)tests\.rs$|(^|\/)(tests?|testdata|spec|__Snapshots__|e2e([-_]tests?)?)\/|(^|\/)[^/]+[-_]tests\//
 
 function installClaudeChanges({ state, document: doc = globalThis.document, window: win = globalThis.window } = {}) {
-  // Observers here and in the other installers wake on every attribute write,
-  // a same-value one too: loops write only real changes.
-  const setAttr = (node, name, value) => { if (node.getAttribute(name) !== value) node.setAttribute(name, value) }
   const root = doc.documentElement
   let frame = 0, disposed = false
   const settings = (() => {
     let stored = {}
-    try { stored = JSON.parse(win.localStorage?.getItem(CLAUDE_CHANGES_SETTINGS_KEY) || '{}') || {} } catch { stored = {} }
+    try { stored = JSON.parse(readSkinStoredText(win, CLAUDE_CHANGES_SETTINGS_KEY) || '{}') || {} } catch { stored = {} }
     return { ...CLAUDE_CHANGES_DEFAULTS, ...stored, bases: { ...(stored.bases || {}) } }
   })()
-  const saveSettings = () => { try { win.localStorage?.setItem(CLAUDE_CHANGES_SETTINGS_KEY, JSON.stringify(settings)) } catch { /* storage off */ } }
-  const glyph = name => {
-    const svg = doc.createElementNS('http://www.w3.org/2000/svg', 'svg')
-    svg.setAttribute('viewBox', '0 0 16 16')
-    svg.setAttribute('fill', 'none')
-    svg.setAttribute('stroke', 'currentColor')
-    svg.setAttribute('stroke-width', '1.25')
-    svg.setAttribute('stroke-linecap', 'round')
-    svg.setAttribute('stroke-linejoin', 'round')
-    svg.setAttribute('aria-hidden', 'true')
-    svg.innerHTML = CLAUDE_CHANGES_ICONS[name]
-    return svg
-  }
+  const saveSettings = () => writeSkinStoredText(win, CLAUDE_CHANGES_SETTINGS_KEY, JSON.stringify(settings))
+  const glyph = name => claudeGlyph(doc, CLAUDE_CHANGES_ICONS[name])
   const el = (tag, attrs = {}, ...children) => {
     const node = doc.createElement(tag)
     for (const [name, value] of Object.entries(attrs)) {
@@ -13395,17 +15961,13 @@ function installClaudeChanges({ state, document: doc = globalThis.document, wind
     node.append(...children.filter(child => child !== null && child !== undefined && child !== false))
     return node
   }
-  const button = (name, label, onClick, attrs = {}) => {
+  const button = (name, english, onClick, attrs = {}) => {
+    const label = skinText(english)
     const node = el('button', { type: 'button', 'data-claude-changes-action': name, 'aria-label': label, title: label, ...attrs }, glyph(name))
     node.addEventListener('pointerdown', event => event.stopPropagation())
     node.addEventListener('click', event => { event.preventDefault(); event.stopPropagation(); onClick(node, event) })
     return node
   }
-  const waitFor = (test, ms = 4000) => new Promise(resolve => {
-    const end = Date.now() + ms
-    const tick = () => { const value = disposed ? null : test(); if (value || disposed || Date.now() > end) resolve(value || null); else win.setTimeout(tick, 60) }
-    tick()
-  })
 
   // Data: the git doors Hermes' Review uses.
   const remoteApi = (endpoint, params) => {
@@ -13416,7 +15978,11 @@ function installClaudeChanges({ state, document: doc = globalThis.document, wind
   const providers = new Map()
   // One probe a folder, shared by the loads that ask meanwhile; the status
   // it read answers the first of them.
-  const providerFor = cwd => { if (!providers.has(cwd)) providers.set(cwd, probe(cwd)); return providers.get(cwd) }
+  // A probe that found nothing (the gateway not up yet) is not kept: the next load asks again.
+  const providerFor = cwd => {
+    if (!providers.has(cwd)) providers.set(cwd, probe(cwd).then(provider => { if (!provider) providers.delete(cwd); return provider }))
+    return providers.get(cwd)
+  }
   const probe = async cwd => {
     const bridge = win.hermesDesktop
     let provider = null
@@ -13607,11 +16173,11 @@ function installClaudeChanges({ state, document: doc = globalThis.document, wind
   const chipsOf = text => {
     const chips = []
     const head = String(text || '').split(/\n@@/)[0]
-    if (/^(Binary files |GIT binary patch)/m.test(text || '')) chips.push('Binary file')
-    if (/^old mode 100644$/m.test(head) && /^new mode 100755$/m.test(head)) chips.push('Made executable')
-    if (/^old mode 100755$/m.test(head) && /^new mode 100644$/m.test(head)) chips.push('No longer executable')
+    if (/^(Binary files |GIT binary patch)/m.test(text || '')) chips.push(skinText('Binary file'))
+    if (/^old mode 100644$/m.test(head) && /^new mode 100755$/m.test(head)) chips.push(skinText('Made executable'))
+    if (/^old mode 100755$/m.test(head) && /^new mode 100644$/m.test(head)) chips.push(skinText('No longer executable'))
     const renamed = head.match(/^rename from (.+)$/m)?.[1]
-    if (renamed) chips.push('Renamed from\u0020' + renamed)
+    if (renamed) chips.push(skinText('Renamed from {0}', renamed))
     return chips
   }
   // Removed and added runs, paired line by line (for words and side by side).
@@ -13660,8 +16226,8 @@ function installClaudeChanges({ state, document: doc = globalThis.document, wind
     if (binary && !image) return null
     if (image || !rows.length) {
       return el('div', { 'data-claude-diff-note': '' },
-        el('span', { text: entry.error ? 'Could not load this diff.' : image ? 'Image file' : 'No text changes' }),
-        image ? el('button', { type: 'button', 'data-claude-diff-link': '', text: 'View image', onclick: () => openFile(file) }) : null)
+        el('span', { text: skinText(entry.error ? 'Could not load this diff.' : image ? 'Image file' : 'No text changes') }),
+        image ? el('button', { type: 'button', 'data-claude-diff-link': '', text: skinText('View image'), onclick: () => openFile(file) }) : null)
     }
     const split = splitNow()
     const table = el('div', { 'data-claude-diff-table': split ? 'split' : 'unified' })
@@ -13747,7 +16313,7 @@ function installClaudeChanges({ state, document: doc = globalThis.document, wind
   const groups = () => {
     const files = data.files.slice()
     const split = settings.separateGenerated
-      ? [{ kind: 'source', files: files.filter(file => kindOf(file.path) === 'source') }, ...SECTIONS.map(([kind, title]) => ({ kind, title, files: files.filter(file => kindOf(file.path) === kind) }))]
+      ? [{ kind: 'source', files: files.filter(file => kindOf(file.path) === 'source') }, ...SECTIONS.map(([kind, title]) => ({ kind, title: skinText(title), files: files.filter(file => kindOf(file.path) === kind) }))]
       : [{ kind: 'source', files }]
     return split.filter(group => group.files.length).map(group => {
       const nodes = settings.groupByFolder ? treeOf(group.files) : group.files.map(file => ({ kind: 'file', name: nameOf(file.path), path: file.path, file }))
@@ -13778,24 +16344,8 @@ function installClaudeChanges({ state, document: doc = globalThis.document, wind
   }
 
   // Opening a changed file: in the Files card, through the tree's opener.
-  const treeOpener = () => {
-    const element = doc.querySelector("[data-tree-group='grp-files']:not([data-pane-host]) [data-project-tree]")
-    const key = element && Object.keys(element).find(name => name.startsWith('__reactFiber$'))
-    for (let fiber = key ? element[key] : null, depth = 0; fiber && depth < 8; fiber = fiber.return, depth++) if (typeof fiber.memoizedProps?.onPreviewFile === 'function') return fiber.memoizedProps.onPreviewFile
-    return null
-  }
   const absPath = file => (data.repo || data.cwd).replace(/\/+$/, '') + '/' + file.path
-  const openFile = async file => {
-    const path = absPath(file)
-    // As in Claude: the file shows in the Files card, opened if need be.
-    const tool = doc.querySelector("[data-claude-pane-tool='folder']")
-    if (tool && tool.getAttribute('aria-pressed') !== 'true') {
-      tool.click()
-      await waitFor(() => tool.getAttribute('aria-pressed') === 'true', 4000)
-    }
-    const open = await waitFor(treeOpener, 5000)
-    open?.(path)
-  }
+  const openFile = file => { claudeOpenFileInFiles(doc, win, absPath(file)) }
 
   // The list needs 240px beside 160px of diff: a narrower body leaves it
   // (and its toggle) out, as Claude does.
@@ -13813,14 +16363,14 @@ function installClaudeChanges({ state, document: doc = globalThis.document, wind
     if (!card) return
     const width = body?.getBoundingClientRect().width || 0
     if (width) narrow = width < LIST.DEFAULT + 160
-    setAttr(card, 'data-claude-changes-files', filesShown() ? 'shown' : 'hidden')
+    setAttributeIfChanged(card, 'data-claude-changes-files', filesShown() ? 'shown' : 'hidden')
     card.style.setProperty('--cs-changes-list-width', listWidth() + 'px')
     const listButton = header?.querySelector("[data-claude-changes-action='list']")
     if (listButton) {
-      setAttr(listButton, 'aria-pressed', filesShown() ? 'true' : 'false')
-      const label = filesShown() ? 'Hide files' : 'Show files'
-      setAttr(listButton, 'aria-label', label)
-      setAttr(listButton, 'title', label)
+      setAttributeIfChanged(listButton, 'aria-pressed', filesShown() ? 'true' : 'false')
+      const label = skinText(filesShown() ? 'Hide files' : 'Show files')
+      setAttributeIfChanged(listButton, 'aria-label', label)
+      setAttributeIfChanged(listButton, 'title', label)
       if (listButton.hidden !== narrow) listButton.hidden = narrow
     }
     scopeTitle()
@@ -13835,7 +16385,7 @@ function installClaudeChanges({ state, document: doc = globalThis.document, wind
     if (!scopeButton) return
     const cut = [...scopeButton.querySelectorAll(':scope > span')].some(span => span.scrollWidth > span.clientWidth)
     const label = scopeButton.dataset.label || ''
-    if (cut) setAttr(scopeButton, 'title', label); else scopeButton.removeAttribute('title')
+    if (cut) setAttributeIfChanged(scopeButton, 'title', label); else scopeButton.removeAttribute('title')
   }
   // A folder cut to under 5em (60px at 12px) says nothing: Claude hides it.
   const clipDirs = () => {
@@ -13866,17 +16416,22 @@ function installClaudeChanges({ state, document: doc = globalThis.document, wind
   }
   // DOM.
   let card = null, header = null, title = null, scopeButton = null, body = null, diffsPane = null, listPane = null, emptyNote = null, observer = null
+  let scrollAfterRebuild = 0
   const sections = new Map()
   const build = host => {
+    sizer?.disconnect()
+    observer?.disconnect()
+    visible.clear()
+    sections.clear()
     card = el('div', { 'data-claude-changes': '' })
     header = el('div', { 'data-claude-changes-header': '' })
     scopeButton = el('button', { type: 'button', 'data-claude-changes-scope': '', 'aria-haspopup': 'menu', 'aria-expanded': 'false', onclick: event => { event.stopPropagation(); openScopeMenu(scopeButton) } })
     scopeButton.addEventListener('pointerdown', event => event.stopPropagation())
-    title = el('span', { 'data-claude-changes-title': '', text: 'Changes' })
+    title = el('span', { 'data-claude-changes-title': '', text: skinText('details-changes') })
     const tools = el('span', { 'data-claude-changes-tools': '' },
       button('search', 'Go to file', openSearch),
       button('more', 'More actions', openMoreMenu, { 'aria-haspopup': 'menu', 'aria-expanded': 'false' }),
-      button('expand', 'Expand Changes', () => {
+      button('expand', skinText('Expand Changes'), () => {
         const on = root.getAttribute('data-claude-expanded') === 'changes'
         on ? root.removeAttribute('data-claude-expanded') : root.setAttribute('data-claude-expanded', 'changes')
         paint()
@@ -13885,11 +16440,11 @@ function installClaudeChanges({ state, document: doc = globalThis.document, wind
     // Claude's title zone: the files toggle, then what is compared.
     header.append(button('list', 'Show files', () => toggleFiles()), title, scopeButton, tools)
     diffsPane = el('div', { 'data-claude-changes-diffs': '' })
-    listPane = el('div', { 'data-claude-changes-list': '', role: 'tree', tabindex: '0', 'aria-label': 'Changed files' })
+    listPane = el('div', { 'data-claude-changes-list': '', role: 'tree', tabindex: '0', 'aria-label': skinText('Changed files') })
     listPane.addEventListener('keydown', onTreeKey)
     listPane.addEventListener('contextmenu', onRowMenu)
     diffsPane.addEventListener('contextmenu', onRowMenu)
-    const handle = el('div', { 'data-claude-changes-resize': '', role: 'separator', 'aria-orientation': 'vertical', 'aria-label': 'Resize file list' })
+    const handle = el('div', { 'data-claude-changes-resize': '', role: 'separator', 'aria-orientation': 'vertical', 'aria-label': skinText('Resize file list') })
     handle.addEventListener('pointerdown', startResize)
     emptyNote = el('div', { 'data-claude-changes-empty': '' })
     body = el('div', { 'data-claude-changes-body': '' }, diffsPane, handle, listPane, emptyNote)
@@ -13918,7 +16473,7 @@ function installClaudeChanges({ state, document: doc = globalThis.document, wind
     const hermes = Boolean(settings.hermesView)
     if (host.hasAttribute('data-claude-changes-host') === hermes) host.toggleAttribute('data-claude-changes-host', !hermes)
     if (host.hasAttribute('data-claude-changes-hermes') !== hermes) host.toggleAttribute('data-claude-changes-hermes', hermes)
-    setAttr(card, 'data-claude-changes-view', hermes ? 'hermes' : 'claude')
+    setAttributeIfChanged(card, 'data-claude-changes-view', hermes ? 'hermes' : 'claude')
   }
   const setHermesView = on => {
     settings.hermesView = on
@@ -13935,7 +16490,7 @@ function installClaudeChanges({ state, document: doc = globalThis.document, wind
   }
   const markSelected = () => {
     for (const row of listPane.querySelectorAll('[data-claude-changes-row]')) {
-      if (row.dataset.path === selected) setAttr(row, 'aria-current', 'true'); else row.removeAttribute('aria-current')
+      if (row.dataset.path === selected) setAttributeIfChanged(row, 'aria-current', 'true'); else row.removeAttribute('aria-current')
     }
   }
   const renderDiff = path => {
@@ -13946,9 +16501,9 @@ function installClaudeChanges({ state, document: doc = globalThis.document, wind
     const entry = diffs.get(path)
     const ready = entry && !entry.loading
     const table = ready ? diffBody(file, entry) : null
-    bodyNode.replaceChildren(...(!ready ? [el('div', { 'data-claude-diff-note': '', text: 'Loading…' })] : table ? [table] : []))
+    bodyNode.replaceChildren(...(!ready ? [el('div', { 'data-claude-diff-note': '', text: skinText('Loading…') })] : table ? [table] : []))
     const chips = section.querySelector('[data-claude-diff-chips]')
-    if (chips && ready) chips.replaceChildren(...[...chipsOf(entry.text), ...(table?.whitespaceOnly ? ['Whitespace only'] : [])].map(text => el('span', { 'data-claude-diff-chip': '', text })))
+    if (chips && ready) chips.replaceChildren(...[...chipsOf(entry.text), ...(table?.whitespaceOnly ? [skinText('Whitespace only')] : [])].map(text => el('span', { 'data-claude-diff-chip': '', text })))
   }
   const toggleFile = (file, open) => {
     collapsed.set(file.path, !open)
@@ -13958,24 +16513,24 @@ function installClaudeChanges({ state, document: doc = globalThis.document, wind
     if (open) { fetchDiff(file); renderDiff(file.path) }
   }
   const emptyState = () => {
-    if (data.loading && !data.files.length) return [el('span', { 'data-claude-changes-spinner': '', role: 'status', 'aria-label': 'Loading changes' })]
+    if (data.loading && !data.files.length) return [el('span', { 'data-claude-changes-spinner': '', role: 'status', 'aria-label': skinText('Loading changes') })]
     if (data.error) {
-      return [glyph('warning'), el('p', { text: 'Couldn’t load the changes' }),
-        el('button', { type: 'button', 'data-claude-changes-retry': '', text: 'Try again', onclick: () => { signature = ''; load() } })]
+      return [glyph('warning'), el('p', { text: skinText('Couldn’t load the changes') }),
+        el('button', { type: 'button', 'data-claude-changes-retry': '', text: skinText('Try again'), onclick: () => { signature = ''; load() } })]
     }
-    if (!data.status) return [el('p', { text: 'Changes need a Git repository' }), el('p', { text: 'None was found for this session, or its folder couldn’t be reached.' })]
-    return [el('p', { text: mode === 'uncommitted' ? 'No uncommitted changes' : 'No changes to show' })]
+    if (!data.status) return [el('p', { text: skinText('Changes need a Git repository') }), el('p', { text: skinText('None was found for this session, or its folder couldn’t be reached.') })]
+    return [el('p', { text: skinText(mode === 'uncommitted' ? 'No uncommitted changes' : 'No changes to show') })]
   }
   // What only restyles the card: Expand, Word wrap and the list's side redraw
   // no diff.
   const paint = () => {
     card.toggleAttribute('data-claude-changes-has-files', data.files.length > 0)
-    setAttr(card, 'data-claude-changes-position', settings.listPosition === 'left' ? 'left' : 'right')
-    setAttr(card, 'data-claude-changes-wrap', settings.wordWrap ? 'on' : 'off')
+    setAttributeIfChanged(card, 'data-claude-changes-position', settings.listPosition === 'left' ? 'left' : 'right')
+    setAttributeIfChanged(card, 'data-claude-changes-wrap', settings.wordWrap ? 'on' : 'off')
     const expand = header.querySelector("[data-claude-changes-action='expand']")
     const expanded = root.getAttribute('data-claude-expanded') === 'changes'
     expand.replaceChildren(glyph(expanded ? 'collapse' : 'expand'))
-    expand.setAttribute('aria-label', expanded ? 'Restore Changes' : 'Expand Changes')
+    expand.setAttribute('aria-label', skinText(expanded ? 'Restore Changes' : 'Expand Changes'))
     expand.title = expand.getAttribute('aria-label')
   }
   const render = () => {
@@ -13987,19 +16542,19 @@ function installClaudeChanges({ state, document: doc = globalThis.document, wind
     scopeButton.hidden = !data.status
     title.hidden = Boolean(data.status)
     if (data.status) {
-      if (mode === 'uncommitted') scopeButton.append(el('span', { text: 'Uncommitted changes' }))
+      if (mode === 'uncommitted') scopeButton.append(el('span', { text: skinText('Uncommitted changes') }))
       else {
-        const head = base && branch && base !== branch ? branch : 'working tree'
+        const head = base && branch && base !== branch ? branch : skinText('working tree')
         const arrow = glyph('arrow')
         arrow.setAttribute('data-claude-changes-arrow', '')
         arrow.setAttribute('role', 'img')
-        arrow.setAttribute('aria-label', 'to')
+        arrow.setAttribute('aria-label', skinText('scope-to'))
         arrow.removeAttribute('aria-hidden')
         scopeButton.append(el('span', { text: base || 'HEAD' }), arrow, el('span', { text: head }))
       }
-      const label = mode === 'uncommitted' ? 'Uncommitted changes' : (base || 'HEAD') + ' → ' + (base && branch && base !== branch ? branch : 'working tree')
+      const label = mode === 'uncommitted' ? skinText('Uncommitted changes') : (base || 'HEAD') + ' → ' + (base && branch && base !== branch ? branch : skinText('working tree'))
       scopeButton.dataset.label = label
-      scopeButton.setAttribute('aria-label', 'Diff scope: ' + label)
+      scopeButton.setAttribute('aria-label', skinText('Diff scope: {0}', label))
       scopeButton.append(glyph('caretDown'))
     }
     const hasFiles = data.files.length > 0
@@ -14010,7 +16565,7 @@ function installClaudeChanges({ state, document: doc = globalThis.document, wind
     visible.clear()
     sections.clear()
     diffsPane.replaceChildren()
-    if (data.large && hasFiles) diffsPane.append(el('div', { 'data-claude-changes-banner': '', text: 'Files are collapsed for large diffs. Select a file to expand it.' }))
+    if (data.large && hasFiles) diffsPane.append(el('div', { 'data-claude-changes-banner': '', text: skinText('Files are collapsed for large diffs. Select a file to expand it.') }))
     for (const group of groups()) {
       for (const file of group.files) {
         const open = !isCollapsed(file)
@@ -14135,7 +16690,7 @@ function installClaudeChanges({ state, document: doc = globalThis.document, wind
   }
   const menuRow = (item, onOpenSub) => {
     const role = item.checked === undefined ? 'menuitem' : item.radio ? 'menuitemradio' : 'menuitemcheckbox'
-    const row = el('div', { 'data-claude-menu-row': '', role, 'aria-checked': item.checked === undefined ? null : String(Boolean(item.checked)), 'aria-disabled': item.disabled ? 'true' : null, title: item.tooltip || null, tabindex: '-1' }, el('span', { text: item.label }))
+    const row = el('div', { 'data-claude-menu-row': '', role, 'aria-checked': item.checked === undefined ? null : String(Boolean(item.checked)), 'aria-disabled': item.disabled ? 'true' : null, title: item.tooltip || null, tabindex: '-1' }, el('span', { text: skinText(item.label) }))
     const tail = el('span', { 'data-claude-menu-tail': '' })
     if (item.checked) { const check = glyph('check'); check.setAttribute('data-claude-menu-check', ''); tail.append(check) }
     if (item.hint) tail.append(el('span', { 'data-claude-menu-hint': '', text: item.hint }))
@@ -14212,7 +16767,7 @@ function installClaudeChanges({ state, document: doc = globalThis.document, wind
     const base = baseLabel(data.base) || 'base'
     const branchSub = () => {
       const box = el('div', { 'data-claude-files-menu': 'sub', 'data-claude-branch-menu': '', role: 'menu' })
-      const input = el('input', { type: 'text', placeholder: 'Search branches', 'aria-label': 'Search branches', spellcheck: 'false' })
+      const input = el('input', { type: 'text', placeholder: skinText('Search branches'), 'aria-label': skinText('Search branches'), spellcheck: 'false' })
       const list = el('div', { 'data-claude-branch-list': '' })
       // Claude's order: the default branch, then the rest by name; the
       // branch checked out is not offered.
@@ -14232,7 +16787,7 @@ function installClaudeChanges({ state, document: doc = globalThis.document, wind
           // The default branch clears the pick: All changes follow the default again.
           onSelect: () => { if (branch.name === fallback) delete settings.bases[data.repo]; else settings.bases[data.repo] = branch.name; saveSettings(); mode = 'all'; load() }
         })))
-        if (!list.childElementCount) list.append(el('div', { 'data-claude-menu-empty': '', text: data.basesFailed ? 'Couldn’t load branches' : data.loading && !data.bases.length ? 'Loading branches…' : 'No branches match' }))
+        if (!list.childElementCount) list.append(el('div', { 'data-claude-menu-empty': '', text: skinText(data.basesFailed ? 'Couldn’t load branches' : data.loading && !data.bases.length ? 'Loading branches…' : 'No branches match') }))
       }
       input.addEventListener('input', fill)
       input.addEventListener('keydown', event => { if (event.key === 'Enter') list.querySelector('[data-claude-menu-row]')?.click(); if (event.key === 'Escape') { event.stopPropagation(); closeMenus() } })
@@ -14242,14 +16797,14 @@ function installClaudeChanges({ state, document: doc = globalThis.document, wind
       return box
     }
     showMenu(anchor, [
-      { label: 'All changes', checked: mode === 'all', radio: true, hint: 'vs ' + base, onSelect: () => { mode = 'all'; load() } },
+      { label: 'All changes', checked: mode === 'all', radio: true, hint: skinText('vs {0}', base), onSelect: () => { mode = 'all'; load() } },
       { label: 'Uncommitted changes', checked: mode === 'uncommitted', radio: true, onSelect: () => { mode = 'uncommitted'; load() } },
       '-',
       { label: 'Compare against', hint: base, sub: true, buildSub: branchSub }
     ], 'left')
   }
   const toggle = (key, after = render) => ({ checked: Boolean(settings[key]), keepOpen: true, isChecked: () => Boolean(settings[key]), onSelect: () => { settings[key] = !settings[key]; saveSettings(); after() } })
-  const splitHint = () => settings.sideBySide && !canSplit() ? 'Needs a wider pane' : null
+  const splitHint = () => settings.sideBySide && !canSplit() ? skinText('Needs a wider pane') : null
   const openMoreMenu = anchor => {
     const refresh = { label: 'Refresh', onSelect: () => { diffs.clear(); signature = ''; load() } }
     const hermesView = { label: 'Hermes view', checked: Boolean(settings.hermesView), onSelect: () => setHermesView(!settings.hermesView) }
@@ -14259,13 +16814,13 @@ function installClaudeChanges({ state, document: doc = globalThis.document, wind
     const fileItems = narrow ? [] : [{ label: 'Show files', checked: filesShown(), keepOpen: true, isChecked: filesShown, hint: 'Ctrl+Shift+Y', onSelect: () => toggleFiles() }]
     showMenu(anchor, [
       ...fileItems,
-      { label: 'File list position', hint: positions.find(([key]) => key === settings.listPosition)?.[1] || 'Automatic', sub: true,
+      { label: 'File list position', hint: skinText(positions.find(([key]) => key === settings.listPosition)?.[1] || 'Automatic'), sub: true,
         buildSub: simpleSub(positions.map(([key, label]) => ({ label, checked: settings.listPosition === key, radio: true, onSelect: () => { settings.listPosition = key; saveSettings(); paint() } }))) },
       { label: 'Group files by folder', ...toggle('groupByFolder') },
       { label: 'Separate test, build, and generated files', ...toggle('separateGenerated') },
       '-',
       { label: 'Collapse all files', onSelect: () => { for (const file of data.files) collapsed.set(file.path, true); render() } },
-      { label: 'Expand all files', disabled: data.large, tooltip: data.large ? 'This diff is too large to expand at once. Select a file to expand it.' : null, onSelect: () => { for (const file of data.files) collapsed.set(file.path, false); render() } },
+      { label: 'Expand all files', disabled: data.large, tooltip: data.large ? skinText('This diff is too large to expand at once. Select a file to expand it.') : null, onSelect: () => { for (const file of data.files) collapsed.set(file.path, false); render() } },
       '-',
       { label: 'Side by side', hint: splitHint(), hintNow: () => splitHint() || '', ...toggle('sideBySide') },
       { label: 'Word wrap', ...toggle('wordWrap', paint) },
@@ -14320,7 +16875,7 @@ function installClaudeChanges({ state, document: doc = globalThis.document, wind
     if (searchBox) { closeMenus(); return }
     closeMenus()
     searchBox = el('div', { 'data-claude-changes-search': '' })
-    const input = el('input', { type: 'text', placeholder: 'Search changed files', 'aria-label': 'Search changed files', spellcheck: 'false' })
+    const input = el('input', { type: 'text', placeholder: skinText('Search changed files'), 'aria-label': skinText('Search changed files'), spellcheck: 'false' })
     const list = el('div', { 'data-claude-changes-search-list': '' })
     const footer = el('div', { 'data-claude-changes-search-more': '' })
     let active = 0, matches = []
@@ -14337,7 +16892,7 @@ function installClaudeChanges({ state, document: doc = globalThis.document, wind
         return row
       }))
       const more = matches.length - shown.length
-      footer.textContent = more > 0 ? more + ' more files. Keep typing to narrow.' : matches.length ? '' : 'No matching files'
+      footer.textContent = more > 0 ? skinText('{0} more files. Keep typing to narrow.', more) : matches.length ? '' : skinText('No matching files')
       list.querySelector("[aria-selected='true']")?.scrollIntoView({ block: 'nearest' })
     }
     input.addEventListener('input', () => { active = 0; fill() })
@@ -14398,6 +16953,7 @@ function installClaudeChanges({ state, document: doc = globalThis.document, wind
       build(host)
       applyView()
       render()
+      if (scrollAfterRebuild) { diffsPane.scrollTop = scrollAfterRebuild; scrollAfterRebuild = 0 }
       due = true
     }
     const cwd = cwdNow()
@@ -14407,13 +16963,38 @@ function installClaudeChanges({ state, document: doc = globalThis.document, wind
   const schedule = () => { if (!frame && !disposed) frame = win.requestAnimationFrame(place) }
   // Batches only inside regions Hermes redraws all the time (xterm, thread, statusbar, popper, editor, diffs, the session list's rows)
   // never change what this places; they used to wake it many times a second.
-  const outside = records => records.some(record => { const node = record.target.nodeType === 1 ? record.target : record.target.parentElement; return !node?.closest(".xterm, [data-slot='thread'], [data-slot='statusbar'], [data-radix-popper-content-wrapper], .cm-editor, [data-claude-changes-diffs], [data-tree-group='grp-sessions'] *, [contenteditable='true'], textarea") })
-  const mutations = new win.MutationObserver(records => { if (outside(records)) schedule() })
-  mutations.observe(doc.body, { childList: true, subtree: true })
+  const mutations = watchBodyOutsideRegions(win, doc, ".xterm, [data-slot='thread'], [data-slot='statusbar'], [data-radix-popper-content-wrapper], .cm-editor, [data-claude-changes-diffs], [data-tree-group='grp-sessions'] *, [contenteditable='true'], textarea", schedule)
   const tick = () => { if (Date.now() - busy > 60000 && card?.isConnected && card.offsetWidth && !settings.hermesView && doc.visibilityState !== 'hidden' && !menu && !searchBox) load({ quiet: true }) }
   poll = win.setInterval(tick, 6000)
   const onFocus = () => tick()
   win.addEventListener('focus', onFocus)
+  const onStoredSettingsChanged = event => {
+    // The card is built once: a new language builds it again.
+    if (event?.detail?.key === 'skin-language' && card) {
+      // An open menu hangs on the old card; the new one keeps the list where it was.
+      closeMenus()
+      scrollAfterRebuild = diffsPane?.scrollTop || 0
+      card.remove(); card = null; schedule()
+    }
+    if (event?.detail?.key !== CLAUDE_CHANGES_SETTINGS_KEY) return
+    let stored = {}
+    try { stored = JSON.parse(readSkinStoredText(win, CLAUDE_CHANGES_SETTINGS_KEY) || '{}') || {} } catch { stored = {} }
+    const hermesViewBefore = Boolean(settings.hermesView)
+    const hermesViewNow = Boolean(stored.hermesView)
+    Object.assign(settings, CLAUDE_CHANGES_DEFAULTS, stored, { bases: { ...(stored.bases || {}) }, hermesView: hermesViewBefore })
+    if (hermesViewNow !== hermesViewBefore && !card) {
+      settings.hermesView = hermesViewNow
+      return
+    }
+    if (hermesViewNow !== hermesViewBefore) {
+      setHermesView(hermesViewNow)
+      return
+    }
+    if (!card) return
+    render()
+    paint()
+  }
+  win.addEventListener(skinSettingsChangedEvent(), onStoredSettingsChanged)
   doc.addEventListener('pointerdown', onOutside, true)
   doc.addEventListener('pointerdown', onPress, true)
   doc.addEventListener('keydown', onKey, true)
@@ -14426,6 +17007,7 @@ function installClaudeChanges({ state, document: doc = globalThis.document, wind
     sizer?.disconnect()
     win.clearInterval(poll)
     win.removeEventListener('focus', onFocus)
+    win.removeEventListener(skinSettingsChangedEvent(), onStoredSettingsChanged)
     doc.removeEventListener('pointerdown', onOutside, true)
     doc.removeEventListener('pointerdown', onPress, true)
     doc.removeEventListener('keydown', onKey, true)
@@ -14450,13 +17032,16 @@ const CLAUDE_OVERFLOW_TOOLS = [
   { selector: "button[data-tour='right-pane-toggle']", icon: 'layout-sidebar-right', side: true }
 ]
 
-function installClaudePaneTools({ runAction, listActions, paneVisibility, revealPane = null, undismissPane = null, workspace = null, pluginDecisions = null, document: doc = globalThis.document, window: win = globalThis.window } = {}) {
+function installClaudePaneTools({ runAction, listActions, paneVisibility, revealPane = null, undismissPane = null, workspace = null, pluginDecisions = null, sidePanes = null, document: doc = globalThis.document, window: win = globalThis.window } = {}) {
   if (typeof runAction !== 'function') return () => {}
   let allowed = null
   try { allowed = new Set((listActions?.() || []).map(action => action.id)) } catch { allowed = null }
-  const tools = CLAUDE_PANE_TOOLS.filter(tool => !tool.action || !allowed?.size || allowed.has(tool.action)).map(tool => ({ ...tool }))
+  // The skin's own panes need Hermes' requests (the host); without them they are not offered.
+  const skinPanes = sidePanes || (typeof host !== 'undefined' && host?.request ? createClaudeSidePanes({ api: host, document: doc, window: win }) : null)
+  const tools = CLAUDE_PANE_TOOLS.filter(tool => tool.skin ? Boolean(skinPanes) : !tool.action || !allowed?.size || allowed.has(tool.action)).map(tool => ({ ...tool, get label() { return skinText(tool.text) } }))
   let group = null, menu = null, more = null, frame = 0, disposed = false
   const offs = []
+  if (skinPanes) offs.push(() => skinPanes.dispose())
   // Hermes' Files pane is its whole right side: closing it folds the terminal
   // too. Here Files is only hidden (CSS keyed on this attribute) and stays
   // hidden until its own button opens it again, so the terminal and Changes
@@ -14468,16 +17053,13 @@ function installClaudePaneTools({ runAction, listActions, paneVisibility, reveal
   const setFilesHidden = on => {
     if (on) root.setAttribute(CLAUDE_FILES_HIDDEN_ATTR, 'true')
     else root.removeAttribute(CLAUDE_FILES_HIDDEN_ATTR)
-    try { win.localStorage?.setItem(CLAUDE_FILES_HIDDEN_STORAGE_KEY, on ? 'true' : 'false') } catch { /* Private window: session only. */ }
+    writeSkinStoredText(win, CLAUDE_FILES_HIDDEN_STORAGE_KEY, on ? 'true' : 'false')
   }
   let stored = null
-  try { stored = win.localStorage?.getItem(CLAUDE_FILES_HIDDEN_STORAGE_KEY) } catch {}
+  stored = readSkinStoredText(win, CLAUDE_FILES_HIDDEN_STORAGE_KEY)
   // Files opens only from its own button; until then the side shows the rest.
   if (stored !== 'false') root.setAttribute(CLAUDE_FILES_HIDDEN_ATTR, 'true')
   offs.push(() => { root.removeAttribute(CLAUDE_FILES_HIDDEN_ATTR); root.removeAttribute('data-claude-no-workspace'); root.removeAttribute('data-claude-review-off'); doc.querySelectorAll('[data-claude-plugin-zone]').forEach(node => node.removeAttribute('data-claude-plugin-zone')) })
-  // Observers here and in the other installers wake on every attribute write,
-  // a same-value one too: loops write only real changes.
-  const setAttr = (node, name, value) => { if (node.getAttribute(name) !== value) node.setAttribute(name, value) }
   // Hermes shows Changes while its flag is on AND the session has a folder
   // (cwd). In a session without one it still lays the pane out, but can never
   // hide it again (the shown state cannot change): a dead end. Here Changes
@@ -14517,7 +17099,7 @@ function installClaudePaneTools({ runAction, listActions, paneVisibility, reveal
       const label = doc.createElement('span')
       label.dataset.claudeAccountLabel = ''
       // (Hermes' sidebar toggle adds its unread count after a " · ".)
-      label.textContent = entry.side ? (sideTools().some(isOpen) ? 'Hide right sidebar' : 'Show right sidebar') : (native.getAttribute('aria-label') || '').split(' · ')[0]
+      label.textContent = entry.side ? skinText(sideTools().some(isOpen) ? 'hide-right-sidebar' : 'show-right-sidebar') : (native.getAttribute('aria-label') || '').split(' · ')[0]
       item.append(glyph, label)
       item.addEventListener('click', () => { closeMenu(); if (entry.side) toggleSide(); else native.click() })
       menu.append(item)
@@ -14540,14 +17122,7 @@ function installClaudePaneTools({ runAction, listActions, paneVisibility, reveal
     element.title = label
     let glyph
     if (CLAUDE_PANE_ICONS[icon]) {
-      glyph = doc.createElementNS('http://www.w3.org/2000/svg', 'svg')
-      glyph.setAttribute('viewBox', '0 0 16 16')
-      glyph.setAttribute('fill', 'none')
-      glyph.setAttribute('stroke', 'currentColor')
-      glyph.setAttribute('stroke-width', '1.25')
-      glyph.setAttribute('stroke-linecap', 'round')
-      glyph.setAttribute('stroke-linejoin', 'round')
-      glyph.innerHTML = CLAUDE_PANE_ICONS[icon]
+      glyph = claudeGlyph(doc, CLAUDE_PANE_ICONS[icon])
       glyph.dataset.claudePaneGlyph = ''
     } else {
       glyph = doc.createElement('i')
@@ -14562,6 +17137,7 @@ function installClaudePaneTools({ runAction, listActions, paneVisibility, reveal
     group = doc.createElement('div')
     group.dataset.claudePaneTools = ''
     for (const tool of tools) {
+      if (tool.skin) continue
       const element = button(template, tool.icon, tool.label)
       element.setAttribute('aria-pressed', 'false')
       element.addEventListener('click', () => { toggle(tool); schedule() })
@@ -14570,12 +17146,54 @@ function installClaudePaneTools({ runAction, listActions, paneVisibility, reveal
     }
     // Bot Mode's Scheduled jobs: shown while that pane exists, it opens and
     // folds it (Hermes' fold left a thin rail; that rail is not drawn).
-    jobs = button(template, 'routines', 'Scheduled jobs')
+    jobs = button(template, 'routines', skinText('nav-cron'))
     jobs.setAttribute('aria-pressed', 'false')
     jobs.style.display = 'none'
     jobs.addEventListener('click', () => { toggleJobs(); schedule() })
     group.append(jobs)
-    more = button(template, 'kebab-vertical', 'View options')
+    // Claude's side panel header: the open panes as tabs, then ⌄ (all tabs,
+    // once they do not fit) and + (the pane list as a menu).
+    tabStrip = doc.createElement('div')
+    tabStrip.dataset.claudeSideTabs = ''
+    tabStrip.style.display = 'none'
+    tabList = doc.createElement('span')
+    tabList.dataset.claudeSideTabList = ''
+    tabList.setAttribute('role', 'tablist')
+    tabList.setAttribute('aria-label', skinText('side-panel'))
+    tabsMore = button(template, 'chevron-down', skinText('open-tabs'))
+    tabsMore.dataset.claudePaneTool = 'tabs'
+    tabsMore.style.display = 'none'
+    tabsMore.setAttribute('aria-haspopup', 'menu')
+    tabsMore.addEventListener('click', () => { if (paneMenu) closePaneMenu(); else openTabsMenu() })
+    addPane = button(template, 'add', skinText('add-panel'))
+    addPane.setAttribute('aria-haspopup', 'menu')
+    addPane.addEventListener('click', () => { if (paneMenu) closePaneMenu(); else openPaneMenu(); schedule() })
+    tabStrip.append(tabList, tabsMore, addPane)
+    group.append(tabStrip)
+    // Claude's expand sits in the bar for the browser; it presses the card's own.
+    expandPane = button(template, 'expand', skinText('Expand browser'))
+    expandPane.style.display = 'none'
+    expandPane.addEventListener('click', () => {
+      const expanded = root.getAttribute('data-claude-expanded')
+      const toggle = expandToggle(expanded || EXPAND_TARGETS[activeTab])
+      if (toggle) toggle.click()
+      else if (expanded) root.removeAttribute('data-claude-expanded')
+      schedule()
+    })
+    floatButton = button(template, 'float', skinText('Float the terminal'))
+    floatButton.style.display = 'none'
+    floatButton.addEventListener('click', () => { setFloating(true); schedule() })
+    group.append(floatButton, expandPane)
+    // Claude's session details (installClaudeSessionDetails draws it).
+    const details = button(template, 'details', skinText('Session details'))
+    details.setAttribute('aria-pressed', String(root.hasAttribute('data-claude-details-open')))
+    details.addEventListener('click', () => root.dispatchEvent(new win.CustomEvent('claude-session-details')))
+    group.append(details)
+    panelToggle = button(template, 'panel', 'Toggle side panel')
+    panelToggle.setAttribute('aria-pressed', 'false')
+    panelToggle.addEventListener('click', () => { togglePanel(); schedule() })
+    group.append(panelToggle)
+    more = button(template, 'kebab-vertical', skinText('view-options'))
     more.dataset.claudePaneTool = 'more'
     more.setAttribute('aria-haspopup', 'menu')
     more.setAttribute('aria-expanded', 'false')
@@ -14583,6 +17201,435 @@ function installClaudePaneTools({ runAction, listActions, paneVisibility, reveal
     group.append(more)
   }
   let jobs = null
+  // Claude's side panel: one toggle in the bar instead of a button a pane.
+  // It closes every open pane (and brings the same ones back); with none to
+  // bring back it opens an empty panel that lists the panes to pick from.
+  let panelToggle = null, addPane = null, picker = null, paneMenu = null, lastOpen = []
+  let tabStrip = null, tabList = null, tabsMore = null, floatButton = null, expandPane = null
+  // Where the shown pane's own (lifted) tabs sit among the others.
+  let liftedIcon = ''
+  const liftedSlot = doc.createElement('span')
+  liftedSlot.dataset.claudeLiftedSlot = ''
+  liftedSlot.style.cssText = 'display:inline-block;flex:none;height:1px'
+  // The side panel's tabs, in the order they opened; one shows at a time.
+  let tabOrder = [], activeTab = null, tabsSignature = '', floating = false, expandMode = ''
+  // Each pane's expand target, and the card's own toggle the bar presses.
+  const EXPAND_TARGETS = { browser: 'browser', terminal: 'terminal', files: 'files', review: 'changes' }
+  const expandToggle = target => !target ? null : target === 'changes'
+    ? doc.querySelector("[data-claude-changes-tools] [data-claude-changes-action='expand']")
+    : doc.querySelector("[data-claude-expand-target='" + target + "']")
+  const openPanes = () => tools.filter(isOpen)
+  const closePicker = () => {
+    if (!picker) return
+    picker.remove()
+    picker = null
+    schedule()
+  }
+  const closePaneMenu = () => {
+    if (!paneMenu) return
+    paneMenu.remove()
+    paneMenu = null
+    addPane?.setAttribute('aria-expanded', 'false')
+    tabsMore?.setAttribute('aria-expanded', 'false')
+  }
+  const pickerRow = tool => {
+    const row = doc.createElement('button')
+    row.type = 'button'
+    row.dataset.claudePickerItem = tool.id
+    const glyph = claudeGlyph(doc, CLAUDE_PANE_ICONS[tool.icon] || CLAUDE_PANE_ICONS.panel)
+    const label = doc.createElement('span')
+    label.dataset.claudePickerLabel = ''
+    label.textContent = tool.label
+    const keys = doc.createElement('span')
+    keys.dataset.claudePickerKeys = ''
+    keys.textContent = claudePaneShortcut(win, tool.id)
+    row.append(glyph, label, keys)
+    row.setAttribute('role', 'menuitem')
+    const needsFolder = !isOpen(tool) && (tool.id === 'review' || tool.id === 'files') && !hasWorkspace()
+    if (needsFolder) { row.setAttribute('aria-disabled', 'true'); row.title = 'Available once this session has a folder' }
+    row.addEventListener('click', () => {
+      if (needsFolder) return
+      closePaneMenu()
+      closePicker()
+      openFromList(tool)
+      schedule()
+    })
+    return row
+  }
+  // Picked from the list a pane opens, never closes (Claude's): an open
+  // terminal gets another terminal, the browser another tab, the rest come
+  // to the front.
+  const openFromList = tool => {
+    if (!isOpen(tool)) { toggle(tool); return }
+    // (Hermes keeps view.newTerminal from plugins: its own New terminal button, hidden here, is pressed.)
+    if (tool.id === 'terminal') press("[data-tree-group='grp-terminal'] [data-claude-terminal-header='add']")
+    else if (tool.id === 'browser') doc.querySelector(localizedLabels("[data-claude-browser-strip] button[aria-label='New tab']"))?.click()
+    activeTab = tool.id
+  }
+  // The panes in Claude's order: Changes, Browser, Files, Terminal, Side chat, Background tasks, Plan, Runs.
+  const pickerList = () => {
+    const list = doc.createElement('div')
+    list.dataset.claudePickerList = ''
+    const order = ['review', 'browser', 'files', 'terminal', 'sidechat', 'tasks', 'plan', 'runs']
+    for (const tool of [...tools].sort((a, b) => order.indexOf(a.id) - order.indexOf(b.id))) list.append(pickerRow(tool))
+    return list
+  }
+  // The empty side panel: the list centred in a column the conversation makes room for.
+  const openPicker = () => {
+    const main = groupWrap('grp-main')
+    if (!main) return
+    picker = doc.createElement('div')
+    picker.dataset.claudePanePicker = ''
+    picker.setAttribute('role', 'dialog')
+    picker.setAttribute('aria-label', skinText('side-panel'))
+    const list = pickerList()
+    // Its left edge resizes the one panel width too (as a pane's own sash does).
+    const sash = doc.createElement('span')
+    sash.dataset.claudePickerSash = ''
+    sash.addEventListener('pointerdown', event => {
+      if (event.button !== 0) return
+      event.preventDefault()
+      const startX = event.clientX, startWidth = cardWidth()
+      root.setAttribute('data-claude-side-resizing', 'x')
+      const move = moveEvent => {
+        sizes.side = sizes.preview = clamp(startWidth - (moveEvent.clientX - startX), SIDE_MIN, columnMax(null))
+        applySizes()
+        schedule()
+      }
+      const up = () => {
+        doc.removeEventListener('pointermove', move, true)
+        doc.removeEventListener('pointerup', up, true)
+        root.removeAttribute('data-claude-side-resizing')
+        saveSizes()
+      }
+      doc.addEventListener('pointermove', move, true)
+      doc.addEventListener('pointerup', up, true)
+    })
+    picker.append(sash, list)
+    const box = main.getBoundingClientRect()
+    picker.style.top = box.top + 'px'
+    picker.style.height = box.height + 'px'
+    doc.body.append(picker)
+    list.querySelector('button:not([aria-disabled])')?.focus()
+    // The frame (and the ☰ beside it) follows the panel at once.
+    schedule()
+  }
+  // The + menu: the same list below the +, its left edge lined up (Claude's).
+  const toolById = id => tools.find(tool => tool.id === id)
+  // ⌄: every open tab, the shown one checked, each with its close.
+  const openTabsMenu = () => {
+    paneMenu = doc.createElement('div')
+    paneMenu.dataset.claudePanePicker = 'menu'
+    paneMenu.setAttribute('role', 'menu')
+    paneMenu.setAttribute('aria-label', skinText('open-tabs'))
+    const list = doc.createElement('div')
+    list.dataset.claudePickerList = ''
+    for (const id of tabOrder) {
+      const tool = toolById(id)
+      if (!tool) continue
+      const row = doc.createElement('button')
+      row.type = 'button'
+      row.dataset.claudePickerItem = id
+      row.dataset.claudeTabRow = ''
+      row.setAttribute('role', 'menuitemradio')
+      row.setAttribute('aria-checked', id === activeTab ? 'true' : 'false')
+      const label = doc.createElement('span')
+      label.dataset.claudePickerLabel = ''
+      label.textContent = tool.label
+      const spacer = doc.createElement('span')
+      spacer.dataset.claudePickerKeys = ''
+      // The shown tab carries the check the skin's other menus mark their pick with.
+      if (id === activeTab) {
+        const check = claudeGlyph(doc, CLAUDE_PANE_ICONS.check)
+        check.dataset.claudeMenuCheck = ''
+        spacer.append(check)
+      }
+      const close = claudeGlyph(doc, CLAUDE_PANE_ICONS.close)
+      close.dataset.claudeTabClose = ''
+      close.setAttribute('aria-label', skinText('close-named', tool.label))
+      row.append(claudeGlyph(doc, CLAUDE_PANE_ICONS[tool.icon]), label, spacer, close)
+      row.addEventListener('click', event => {
+        closePaneMenu()
+        if (event.target.closest?.('[data-claude-tab-close]')) closeTab(tool)
+        else activeTab = id
+        schedule()
+      })
+      list.append(row)
+    }
+    paneMenu.append(list)
+    const rect = tabsMore.getBoundingClientRect()
+    paneMenu.style.top = (rect.bottom + 4) + 'px'
+    paneMenu.style.left = Math.max(8, Math.min(rect.left, win.innerWidth - 276)) + 'px'
+    tabsMore.setAttribute('aria-expanded', 'true')
+    doc.body.append(paneMenu)
+    list.querySelector('button')?.focus()
+  }
+  // The last tab's × leaves the empty panel open, not a closed one.
+  const closeTab = tool => {
+    if (openPanes().length === 1) {
+      root.setAttribute('data-claude-empty-after-close', '')
+      win.setTimeout(() => root.removeAttribute('data-claude-empty-after-close'), 2000)
+    }
+    toggle(tool)
+  }
+  // The browser's name is its page's, as its own tab reads ("New tab" while blank).
+  const paneName = id => {
+    if (id !== 'browser') return toolById(id).label
+    const tab = doc.querySelector("[data-claude-browser-strip] [role='tab'][aria-selected='true'][data-tree-tab^='preview-tile:url:']")
+    if (!tab || tab.hasAttribute('data-claude-blank')) return skinText('new-tab')
+    return tab.querySelector('.truncate')?.textContent.trim() || skinText('new-tab')
+  }
+  // A chip: the pane's glyph and name, and its close (Claude's tab pill).
+  const tabChip = id => {
+    const tool = { ...toolById(id), label: paneName(id) }
+    const chip = doc.createElement('button')
+    chip.type = 'button'
+    chip.dataset.claudeSideTab = id
+    chip.setAttribute('role', 'tab')
+    chip.setAttribute('aria-selected', id === activeTab ? 'true' : 'false')
+    // Roving focus: Tab reaches the shown tab, the arrows the rest.
+    chip.tabIndex = id === activeTab ? 0 : -1
+    const label = doc.createElement('span')
+    label.textContent = tool.label
+    const close = claudeGlyph(doc, CLAUDE_PANE_ICONS.close)
+    close.dataset.claudeTabClose = ''
+    close.setAttribute('aria-label', skinText('close-named', tool.label))
+    chip.append(claudeGlyph(doc, CLAUDE_PANE_ICONS[tool.icon]), label, close)
+    chip.addEventListener('click', event => {
+      if (event.target.closest?.('[data-claude-tab-close]')) closeTab(tool)
+      else {
+        activeTab = id
+        // Expanded, another tab is shown expanded (Claude's full panel).
+        if (root.hasAttribute('data-claude-expanded') && EXPAND_TARGETS[id]) root.setAttribute('data-claude-expanded', EXPAND_TARGETS[id])
+      }
+      schedule()
+    })
+    chip.addEventListener('keydown', event => {
+      if (event.key === 'Delete') {
+        event.preventDefault()
+        const closedAt = [...tabList.querySelectorAll('[data-claude-side-tab]')].indexOf(chip)
+        closeTab(tool)
+        schedule()
+        // The chips are drawn anew: focus goes to the one that took this place, else the one before.
+        win.requestAnimationFrame(() => {
+          if (disposed) return
+          const chips = [...(tabList?.querySelectorAll('[data-claude-side-tab]') || [])].filter(other => other.dataset.claudeSideTab !== id)
+          const neighbour = chips[closedAt] || chips[closedAt - 1] || panelToggle
+          neighbour?.focus()
+        })
+        return
+      }
+      if (event.key !== 'ArrowLeft' && event.key !== 'ArrowRight') return
+      const chips = [...tabList.querySelectorAll('[data-claude-side-tab]')]
+      const next = chips[(chips.indexOf(chip) + (event.key === 'ArrowRight' ? 1 : -1) + chips.length) % chips.length]
+      event.preventDefault()
+      for (const other of chips) other.tabIndex = other === next ? 0 : -1
+      next.focus()
+    })
+    return chip
+  }
+  // The floating terminal (Claude's pop-out): the terminal's zone floats over
+  // the conversation; its Expand docks it back in the panel.
+  // Where the floating terminal was dragged to (null: its corner over the chat).
+  let floatAt = null
+  // Its size once resized from its corner (null: Claude's 320 × 240).
+  let floatSize = null
+  // Follows the pointer until it is let go; the release is ours too, so it
+  // cannot press whatever it ends over.
+  const followPointer = onMove => {
+    const swallow = event => event.stopImmediatePropagation()
+    const stop = event => {
+      event.stopImmediatePropagation()
+      doc.removeEventListener('pointermove', onMove, true)
+      doc.removeEventListener('pointerup', stop, true)
+      doc.addEventListener('mouseup', swallow, true)
+      doc.addEventListener('click', swallow, true)
+      win.setTimeout(() => { doc.removeEventListener('mouseup', swallow, true); doc.removeEventListener('click', swallow, true) })
+    }
+    doc.addEventListener('pointermove', onMove, true)
+    doc.addEventListener('pointerup', stop, true)
+  }
+  const onFloatDrag = event => {
+    if (event.button !== 0 || !floating) return
+    const floatingCard = event.target.closest?.('[data-claude-floating-terminal]')
+    const box = floatingCard?.getBoundingClientRect()
+    if (event.target === floatingCard && event.clientX > box.right - 16 && event.clientY > box.bottom - 16) {
+      event.preventDefault()
+      event.stopImmediatePropagation()
+      const dw = box.right - event.clientX, dh = box.bottom - event.clientY
+      followPointer(moved => { floatSize = { width: moved.clientX + dw - box.left, height: moved.clientY + dh - box.top }; schedule() })
+      return
+    }
+    const header = event.target.closest?.('[data-claude-floating-terminal] > [data-tree-group] > [data-panel-header]')
+    if (!header || event.target.closest('button')) return
+    // (Hermes would start dragging the tab into another zone.)
+    event.preventDefault()
+    event.stopImmediatePropagation()
+    const card = header.closest('[data-claude-floating-terminal]').getBoundingClientRect()
+    const dx = event.clientX - card.left, dy = event.clientY - card.top
+    followPointer(moved => { floatAt = { x: moved.clientX - dx, y: moved.clientY - dy }; schedule() })
+  }
+  doc.addEventListener('pointerdown', onFloatDrag, true)
+  offs.push(() => doc.removeEventListener('pointerdown', onFloatDrag, true))
+  // Floating, the terminal's Expand docks it back (its icon is the layout CSS's).
+  const labelDock = on => {
+    const toggle = doc.querySelector("[data-tree-group='grp-terminal'] [data-claude-terminal-action='expand']")
+    if (!toggle) return
+    setAttributeIfChanged(toggle, 'aria-label', skinText(on ? 'Dock terminal' : 'Expand terminal'))
+    setAttributeIfChanged(toggle, 'title', toggle.getAttribute('aria-label'))
+  }
+  const setFloating = on => {
+    floating = on
+    if (!on) labelDock(false)
+    if (on) { groupWrap('grp-terminal')?.setAttribute('data-claude-floating-terminal', ''); root.setAttribute('data-claude-terminal-float', '') }
+    else {
+      doc.querySelectorAll('[data-claude-floating-terminal]').forEach(node => node.removeAttribute('data-claude-floating-terminal'))
+      root.removeAttribute('data-claude-terminal-float')
+      if (toolById('terminal') && isOpen(toolById('terminal'))) activeTab = 'terminal'
+    }
+  }
+  const onDock = event => {
+    if (!floating || !event.target.closest?.("[data-claude-floating-terminal] [data-claude-terminal-action='expand']")) return
+    event.preventDefault()
+    event.stopPropagation()
+    setFloating(false)
+    schedule()
+  }
+  doc.addEventListener('click', onDock, true)
+  offs.push(() => { doc.removeEventListener('click', onDock, true); setFloating(false) })
+  // One pane shows at a time: the others stay open (and sized) off screen.
+  const TAB_HIDDEN = 'data-claude-tab-hidden'
+  const LIFTED = 'data-claude-lifted-tabs', BARE = 'data-claude-bare-header', LIFTED_ACTIONS = 'data-claude-lifted-actions', FRAME = 'data-claude-panel-frame', PANE = 'data-claude-panel-pane'
+  offs.push(() => {
+    root.removeAttribute(FRAME)
+    doc.querySelectorAll('[' + PANE + ']').forEach(node => node.removeAttribute(PANE))
+    root.style.removeProperty('--cs-panel-width')
+    doc.querySelectorAll('[data-claude-picker-room]').forEach(node => node.removeAttribute('data-claude-picker-room'))
+    doc.querySelectorAll('[' + LIFTED + '], [' + BARE + '], [' + LIFTED_ACTIONS + ']').forEach(node => { node.removeAttribute(LIFTED); node.removeAttribute(BARE); node.removeAttribute(LIFTED_ACTIONS) })
+    root.style.removeProperty('--cs-lifted-actions-right')
+    root.style.removeProperty('--cs-lifted-left')
+    root.style.removeProperty('--cs-lifted-max')
+    root.style.removeProperty('--cs-lifted-icon')
+    root.style.removeProperty('--cs-float-top')
+  })
+  // The shown docked pane's own tabs (not a floating or expanded card's); its
+  // buttons stay on its card, as in Claude.
+  const liftableTabs = now => {
+    if (!activeTab || (floating && activeTab === 'terminal')) return null
+    const wrap = ({ review: now.review, files: now.files, terminal: now.terminal, browser: now.preview })[activeTab]
+    const zone = wrap?.querySelector("[data-tree-group]:not([data-pane-host])")
+    return zone?.querySelector(":scope > [data-panel-header] [role='tablist']") || null
+  }
+  offs.push(() => { doc.querySelectorAll('[' + TAB_HIDDEN + '], [data-claude-float-fold]').forEach(node => { node.removeAttribute(TAB_HIDDEN); node.removeAttribute('data-claude-float-fold') }); root.removeAttribute('data-claude-terminal-parked') })
+  const applyTabs = () => {
+    for (const node of doc.querySelectorAll('[' + TAB_HIDDEN + ']')) node.removeAttribute(TAB_HIDDEN)
+    const terminal = toolById('terminal')
+    if (floating && !(terminal && isOpen(terminal))) setFloating(false)
+    if (floating) { const wrap = groupWrap('grp-terminal'); if (wrap && !wrap.hasAttribute('data-claude-floating-terminal')) wrap.setAttribute('data-claude-floating-terminal', ''); labelDock(true) }
+    const open = openPanes().map(tool => tool.id).filter(id => !(floating && id === 'terminal'))
+    // An expanded card is the shown tab; the others are only stepped aside
+    // by the expansion, not closed, so the tabs keep them as they were.
+    const expandedTool = Object.keys(EXPAND_TARGETS).find(id => EXPAND_TARGETS[id] === root.getAttribute('data-claude-expanded'))
+    if (expandedTool && open.includes(expandedTool)) {
+      if (!tabOrder.includes(expandedTool)) tabOrder.push(expandedTool)
+      activeTab = expandedTool
+    } else {
+      for (const id of open) if (!tabOrder.includes(id)) { tabOrder.push(id); activeTab = id }
+      tabOrder = tabOrder.filter(id => open.includes(id))
+      if (!tabOrder.includes(activeTab)) activeTab = tabOrder[tabOrder.length - 1] ?? null
+    }
+    let now = layout()
+    if (tabOrder.length < 2 && !floating) { root.removeAttribute('data-claude-terminal-parked'); doc.querySelectorAll('[data-claude-float-fold]').forEach(node => node.removeAttribute('data-claude-float-fold')); return now }
+    // (Only one of Hermes' own split cells, never anything around them.)
+    const hide = node => { if (node?.matches('[data-tree-split] > div') && !node.hasAttribute(TAB_HIDDEN)) node.setAttribute(TAB_HIDDEN, '') }
+    const wrapperOf = id => ({ review: now.review, files: now.files, terminal: now.terminal, browser: now.preview })[id]
+    for (const id of tabOrder) if (id !== activeTab) hide(wrapperOf(id))
+    // Hermes draws the terminal in a fixed layer of its own, outside its cell: it goes too.
+    const parked = tabOrder.includes('terminal') && activeTab !== 'terminal' && !floating
+    if (root.hasAttribute('data-claude-terminal-parked') !== parked) root.toggleAttribute('data-claude-terminal-parked', parked)
+    const inRail = activeTab === 'review' || activeTab === 'files'
+    // The rail and the column go too once nothing they hold is the shown tab.
+    if (!inRail) hide(now.rail)
+    // The floating terminal still sits in the column: the column is only folded to
+    // nothing in place (moved off screen, Hermes' terminal layer loses its anchor).
+    const fold = floating && !inRail && now.column?.matches('[data-tree-split] > div') ? now.column : null
+    for (const node of doc.querySelectorAll('[data-claude-float-fold]')) if (node !== fold) node.removeAttribute('data-claude-float-fold')
+    if (fold) { if (!fold.hasAttribute('data-claude-float-fold')) fold.setAttribute('data-claude-float-fold', '') }
+    else if (activeTab === 'browser' || toolById(activeTab)?.skin) hide(now.column)
+    now = layout()
+    return now
+  }
+  const openPaneMenu = () => {
+    paneMenu = doc.createElement('div')
+    paneMenu.dataset.claudePanePicker = 'menu'
+    paneMenu.setAttribute('role', 'menu')
+    paneMenu.setAttribute('aria-label', skinText('add-panel'))
+    const list = pickerList()
+    paneMenu.append(list)
+    const rect = addPane.getBoundingClientRect()
+    paneMenu.style.top = (rect.bottom + 4) + 'px'
+    paneMenu.style.left = Math.max(8, Math.min(rect.left, win.innerWidth - 276)) + 'px'
+    addPane.setAttribute('aria-expanded', 'true')
+    doc.body.append(paneMenu)
+    list.querySelector('button:not([aria-disabled])')?.focus()
+  }
+  const togglePanel = () => {
+    closePaneMenu()
+    if (picker) { closePicker(); return }
+    const open = openPanes()
+    if (open.length) {
+      lastOpen = open.map(tool => tool.id)
+      for (const tool of open) toggle(tool)
+      return
+    }
+    const again = tools.filter(tool => lastOpen.includes(tool.id))
+    lastOpen = []
+    if (again.length) {
+      for (const tool of again) toggle(tool)
+      // A pane Hermes will not bring back here (a terminal on the start page)
+      // must not leave the toggle dead: the empty panel opens instead.
+      win.setTimeout(() => { if (!disposed && !picker && !openPanes().length) openPicker() }, 600)
+      return
+    }
+    openPicker()
+  }
+  const onPickerPointer = event => {
+    const target = event.target
+    if (paneMenu && !paneMenu.contains(target) && !addPane?.contains(target) && !tabsMore?.contains(target)) closePaneMenu()
+    // Session details (its ☰ and its card) lives beside the panel, not on it.
+    const details = target?.closest?.("[data-claude-pane-tool='details'], [data-claude-details]")
+    if (picker && !details && !picker.contains(target) && !panelToggle?.contains(target) && !addPane?.contains(target) && !paneMenu?.contains(target)) closePicker()
+  }
+  const onLiftedClose = event => {
+    if (!event.target.closest?.("[data-claude-lifted-tabs] [role='tab'][data-tree-tab='terminal'] > span[data-claude-has~='tab-close']")) return
+    event.preventDefault()
+    event.stopImmediatePropagation()
+    if (event.type === 'click') { toggle(toolById('terminal')); schedule() }
+  }
+  // An expansion is a mark on the root, outside what the body observer sees.
+  const expandWatch = new win.MutationObserver(() => schedule())
+  expandWatch.observe(root, { attributes: true, attributeFilter: ['data-claude-expanded'] })
+  offs.push(() => expandWatch.disconnect())
+  for (const type of ['pointerdown', 'mousedown', 'click']) {
+    doc.addEventListener(type, onLiftedClose, true)
+    offs.push(() => doc.removeEventListener(type, onLiftedClose, true))
+  }
+  const onPickerKey = event => {
+    // The arrows, Home and End walk the rows round while focus is in them, as in
+    // Claude's menus; the empty panel stays open while the composer is typed in.
+    moveMenuFocus(paneMenu || picker, event)
+    if (event.key !== 'Escape') return
+    if (paneMenu) { event.preventDefault(); closePaneMenu(); addPane?.focus(); return }
+    if (picker) { event.preventDefault(); closePicker(); panelToggle?.focus() }
+  }
+  doc.addEventListener('pointerdown', onPickerPointer, true)
+  doc.addEventListener('keydown', onPickerKey, true)
+  offs.push(() => {
+    doc.removeEventListener('pointerdown', onPickerPointer, true)
+    doc.removeEventListener('keydown', onPickerKey, true)
+    closePaneMenu()
+    closePicker()
+  })
   const JOBS_PANE = 'hermes-bots:routines'
   const jobsTab = () => doc.querySelector("[role='tab'][data-tree-tab='" + JOBS_PANE + "']")
   const jobsOpen = tab => Boolean(tab) && tab.getAttribute('data-vertical') !== 'true' && Boolean(tab.closest('[data-zone-tabstrip]'))
@@ -14590,7 +17637,7 @@ function installClaudePaneTools({ runAction, listActions, paneVisibility, reveal
   const botsView = () => doc.querySelector("[role='tab'][data-tree-tab='hermes-bots:pane'][aria-selected='true']")
   const toggleJobs = () => {
     const tab = jobsTab()
-    if (tab && jobsOpen(tab)) { tab.closest('[data-zone-tabstrip]').querySelector("button[aria-label='Minimize']")?.click(); return }
+    if (tab && jobsOpen(tab)) { tab.closest('[data-zone-tabstrip]').querySelector(localizedLabels("button[aria-label='Minimize']"))?.click(); return }
     // (The folded rail's tab restores its zone; it is in the DOM, only not drawn.)
     if (tab) { tab.click(); return }
     // Closed with its ×: Hermes forgot the pane; it comes back by its own doors.
@@ -14615,11 +17662,11 @@ function installClaudePaneTools({ runAction, listActions, paneVisibility, reveal
   // brings a folded or closed one back by Hermes' own doors.
   const PLUGIN_PANES_OFF_KEY = 'claude-chat-look.plugin-panes.off'
   let panesOff = new Set()
-  try { panesOff = new Set(JSON.parse(win.localStorage?.getItem(PLUGIN_PANES_OFF_KEY) || '[]')) } catch {}
-  const saveOff = () => { try { win.localStorage?.setItem(PLUGIN_PANES_OFF_KEY, JSON.stringify([...panesOff])) } catch {} }
+  try { panesOff = new Set(JSON.parse(readSkinStoredText(win, PLUGIN_PANES_OFF_KEY) || '[]')) } catch {}
+  const saveOff = () => writeSkinStoredText(win, PLUGIN_PANES_OFF_KEY, JSON.stringify([...panesOff]))
   const pluginButtons = new Map()
   // Hermes' own tiles (preview-tile:, session-tile:, route-tile:…) are not plugins.
-  const isPluginPane = id => id.includes(':') && !/^[\w-]+-tile:/.test(id)
+  const isPluginPane = id => id === 'logs' || (id.includes(':') && !/^[\w-]+-tile:/.test(id))
   const zoneOf = id => doc.querySelector('[data-tree-group="' + win.CSS.escape(id) + '"]:not([data-pane-host])')
   // Hermes keeps one tree per layout mode, Simple's under a ".simple" twin of
   // the key. A mode switch often rewrites neither key, so the cache follows
@@ -14640,6 +17687,27 @@ function installClaudePaneTools({ runAction, listActions, paneVisibility, reveal
     } catch { treeGroups = [] }
     return treeGroups
   }
+  // Hermes keeps a pane in its tree after the plugin stops registering it (an
+  // update dropped the pane, or the plugin is gone) and draws nothing for it;
+  // the SDK lists no registered panes. So a pane counts while Hermes draws it:
+  // its tab in a stack, or the zone it has alone. A zone with any pane to
+  // show gets its body (data-zone-body), even while its side is folded away
+  // (display:none, as a zone of only unregistered panes is too). In a zone it
+  // shares without a tab strip only one pane is drawn: Hermes' pane state says
+  // if that is this one. With no zone, or a minimized one, the last answer stands.
+  const drawn = new Map()
+  const paneDrawn = (id, group) => {
+    let verdict
+    const zone = zoneOf(group.id)
+    if (doc.querySelector("[role='tab'][data-tree-tab='" + win.CSS.escape(id) + "']")) verdict = true
+    else if (!zone || group.minimized) return drawn.get(id) ?? true
+    else if (!zone.querySelector('[data-zone-body="' + win.CSS.escape(group.id) + '"]')) verdict = false
+    else if (group.panes.length === 1) verdict = true
+    else if (zone.querySelector('[data-zone-tabstrip]')) verdict = false
+    else verdict = Boolean(paneAtom(id)?.get())
+    drawn.set(id, verdict)
+    return verdict
+  }
   const pluginPanes = () => {
     let decisions = null
     try { decisions = pluginDecisions?.get?.() || null } catch {}
@@ -14649,6 +17717,7 @@ function installClaudePaneTools({ runAction, listActions, paneVisibility, reveal
       for (const id of group.panes) {
         if (typeof id !== 'string' || !isPluginPane(id) || id === JOBS_PANE) continue
         if (decisions && decisions[id.slice(0, id.indexOf(':'))] === false) continue
+        if (!paneDrawn(id, group)) continue
         panes.push({ id, group })
       }
     }
@@ -14660,8 +17729,9 @@ function installClaudePaneTools({ runAction, listActions, paneVisibility, reveal
     if (fromTab) return fromTab
     // A lone pane has no tab; its zone's menu names it.
     if (group.panes.length === 1) {
-      const named = /^Zone options for (.+)$/.exec(doc.querySelector('[data-zone-body="' + win.CSS.escape(group.id) + '"]')?.getAttribute('aria-label') || '')
-      if (named) return named[1]
+      const menuLabel = doc.querySelector('[data-zone-body="' + win.CSS.escape(group.id) + '"]')?.getAttribute('aria-label') || ''
+      const named = hermesLabelArgument(menuLabel, 'Zone options for \u0000', 'zones.zoneMenuLabel')
+      if (named) return named
     }
     const plugin = id.slice(0, id.indexOf(':'))
     return plugin.charAt(0).toUpperCase() + plugin.slice(1)
@@ -14671,14 +17741,14 @@ function installClaudePaneTools({ runAction, listActions, paneVisibility, reveal
   // so the icon once read is kept (across restarts too).
   const PLUGIN_PANE_ICONS_KEY = 'claude-chat-look.plugin-pane-icons'
   let paneIcons = {}
-  try { paneIcons = JSON.parse(win.localStorage?.getItem(PLUGIN_PANE_ICONS_KEY) || '{}') || {} } catch {}
+  try { paneIcons = JSON.parse(readSkinStoredText(win, PLUGIN_PANE_ICONS_KEY) || '{}') || {} } catch {}
   const paneIcon = id => {
     const plugin = id.slice(0, id.indexOf(':'))
     const row = doc.querySelector('[data-tour^="sidebar-nav-' + win.CSS.escape(plugin) + ':"]')?.closest('button')
     const name = [...(row?.querySelector('i.codicon')?.classList || [])].find(name => name.startsWith('codicon-') && name !== 'codicon-modifier-spin')
     if (name && paneIcons[plugin] !== name.slice('codicon-'.length)) {
       paneIcons[plugin] = name.slice('codicon-'.length)
-      try { win.localStorage?.setItem(PLUGIN_PANE_ICONS_KEY, JSON.stringify(paneIcons)) } catch {}
+      writeSkinStoredText(win, PLUGIN_PANE_ICONS_KEY, JSON.stringify(paneIcons))
     }
     return paneIcons[plugin] || 'layout-sidebar-right'
   }
@@ -14730,8 +17800,9 @@ function installClaudePaneTools({ runAction, listActions, paneVisibility, reveal
       const label = paneTitle(id, zone)
       if (element.getAttribute('aria-label') !== label) { element.setAttribute('aria-label', label); element.title = label }
       setActive(element, pluginShown(id, zone))
-      // A zone is hidden only when every pane in it is a plugin's, switched off.
-      if (zone.panes.every(pane => isPluginPane(pane) && panesOff.has(pane))) {
+      // A zone is hidden only when every pane in it is a plugin's, switched off
+      // (or one Hermes no longer draws).
+      if (zone.panes.every(pane => isPluginPane(pane) && (panesOff.has(pane) || !ids.has(pane)))) {
         const wrapper = zoneOf(zone.id)?.parentElement
         if (wrapper && wrapper.matches('[data-tree-split] > div')) hidden.add(wrapper)
       }
@@ -14750,11 +17821,19 @@ function installClaudePaneTools({ runAction, listActions, paneVisibility, reveal
     for (const node of hidden) if (!node.hasAttribute('data-claude-plugin-off')) node.setAttribute('data-claude-plugin-off', '')
   }
   offs.push(() => doc.querySelectorAll('[data-claude-plugin-off]').forEach(node => node.removeAttribute('data-claude-plugin-off')))
-  const isShown = selector => [...doc.querySelectorAll(selector)].some(node => {
-    const rect = node.getBoundingClientRect()
-    if (!(rect.width > 0 && rect.height > 0)) return false
-    return typeof node.checkVisibility === 'function' ? node.checkVisibility({ visibilityProperty: true }) : true
-  })
+  // A place() pass reads each pane's visibility once; between passes (a
+  // click, say) it is read afresh.
+  let shownThisPass = null
+  const isShown = selector => {
+    if (shownThisPass?.has(selector)) return shownThisPass.get(selector)
+    const result = [...doc.querySelectorAll(selector)].some(node => {
+      const rect = node.getBoundingClientRect()
+      if (!(rect.width > 0 && rect.height > 0)) return false
+      return typeof node.checkVisibility === 'function' ? node.checkVisibility({ visibilityProperty: true }) : true
+    })
+    shownThisPass?.set(selector, result)
+    return result
+  }
   const run = action => {
     const result = runAction(action)
     if (result && result.ok === false) console.warn('[claude-chat-look] ' + action + ' refused', result.error)
@@ -14789,7 +17868,7 @@ function installClaudePaneTools({ runAction, listActions, paneVisibility, reveal
   }
   // Side panes go by the screen alone: Hermes keeps a folded side's panes
   // "open" in its state, and Files stays laid out while it is hidden here.
-  const isOpen = tool => tool.side
+  const isOpen = tool => tool.skin ? skinPanes.isOpen(tool.id) : tool.side
     ? !(tool.id === 'files' && filesHidden()) && (isShown(tool.shown) ||
       // Files showing only the open file (Claude's tree toggle off) is still open.
       (tool.id === 'files' && root.getAttribute('data-claude-files-view') === 'file'))
@@ -14876,6 +17955,12 @@ function installClaudePaneTools({ runAction, listActions, paneVisibility, reveal
     return press(tool.native) || chord(tool.chord)
   }
   const toggle = tool => {
+    if (tool.skin) {
+      const open = skinPanes.isOpen(tool.id)
+      skinPanes.setOpen(tool.id, !open)
+      if (!open) activeTab = tool.id
+      return true
+    }
     const open = isOpen(tool)
     if ((tool.id === 'review' || tool.id === 'files') && !open && !hasWorkspace()) return false
     if (!tool.side) {
@@ -14885,14 +17970,63 @@ function installClaudePaneTools({ runAction, listActions, paneVisibility, reveal
     // Closing never folds the side: Hermes' fold restores a minimized terminal
     // instead of hiding the column. The layout CSS drops an emptied column.
     if (open) return setPane(tool, false)
-    if (!sideFolded()) return setPane(tool, true)
+    const showOnlyThisSidePane = () => { for (const other of sideTools()) setPane(other, other === tool) }
+    const showWhenSettled = () => whenSideSettled(() => { unfoldingSide = false; showOnlyThisSidePane() })
+    if (!sideFolded()) {
+      const shownDone = setPane(tool, true)
+      // The stored fold can lag the screen: a pane that has not shown a few
+      // frames later, with no side pane on screen and the right column folded
+      // there, unfolds the side.
+      afterFrames(6, () => {
+        if (disposed || unfoldingSide || !shownDone || sideTools().some(isOpen) || !sideColumnFolded()) return
+        unfoldingSide = true
+        if (run('view.toggleRightSidebar')) showWhenSettled()
+        else unfoldingSide = false
+      })
+      return shownDone
+    }
     if (tool.id === 'files') setFilesHidden(false)
-    const done = run(tool.id === 'files' ? tool.action : 'view.toggleRightSidebar')
-    win.setTimeout(() => {
-      if (disposed) return
-      for (const other of sideTools()) setPane(other, other === tool)
-    }, 450)
+    // A second click while the side unfolds would fold it again.
+    let done = true
+    if (!unfoldingSide) {
+      unfoldingSide = true
+      done = run(tool.id === 'files' ? tool.action : 'view.toggleRightSidebar')
+    }
+    showWhenSettled()
     return done
+  }
+  let unfoldingSide = false
+  const afterFrames = (count, done) => win.requestAnimationFrame(() => count > 1 ? afterFrames(count - 1, done) : done())
+  const sideColumnWidth = () => {
+    const column = sideColumn()
+    return shown(column) ? column.getBoundingClientRect().width : 0
+  }
+  // Folded: out of sight, no width, or Hermes' 1.75rem rail.
+  const sideColumnFolded = () => {
+    const column = sideColumn()
+    return Boolean(column) && (!sideColumnWidth() || /flex:\s*0 0 1\.75rem/.test(column.getAttribute('style') || ''))
+  }
+  // Calls done once the unfolding right column holds still: a width other
+  // than the folded one, the same on two frames in a row; or after 450 ms
+  // at the latest (an unfold that changed no width, say).
+  const whenSideSettled = done => {
+    let settleFrame = 0, capTimer = 0, lastWidth = -1, finished = false
+    const foldedWidth = sideColumnWidth()
+    const finish = () => {
+      if (finished) return
+      finished = true
+      win.cancelAnimationFrame(settleFrame)
+      win.clearTimeout(capTimer)
+      if (!disposed) done()
+    }
+    const measure = () => {
+      const width = sideColumnWidth()
+      if (width > 0 && width !== foldedWidth && width === lastWidth) { finish(); return }
+      lastWidth = width
+      settleFrame = win.requestAnimationFrame(measure)
+    }
+    capTimer = win.setTimeout(finish, 450)
+    settleFrame = win.requestAnimationFrame(measure)
   }
   // The right side as a whole: its open panes close one by one (the column
   // goes with the last), and come back the same way.
@@ -14916,18 +18050,20 @@ function installClaudePaneTools({ runAction, listActions, paneVisibility, reveal
   // Every workspace sash also gets Claude's grip (data-claude-grip).
   const SIZES_KEY = 'claude-chat-look.pane-sizes'
   const SIDE_MIN = 320, CONVERSATION_MIN = 320, RAIL_PANE_MIN = 200, TERMINAL_MIN = 120, RAIL_MIN = 160
-  // The session sidebar: Claude Code's resize bounds (its sidebar width
-  // MIN 200 and MAX 420); it opens at the 234px measured in the app.
+  // The session sidebar: Claude Code's resize bounds (200 to 420); it opens at 288.
   const SIDEBAR_MIN = 200, SIDEBAR_MAX = 420
-  const sizes = { zones: {}, sidebar: 0, side: 0, preview: 0, rail: 0, terminal: 0, card: 0, tree: 0, narrowTree: false, wideTreeHidden: false }
-  try { Object.assign(sizes, JSON.parse(win.localStorage?.getItem(SIZES_KEY) || '{}')) } catch {}
+  const sizes = { zones: {}, sidebar: 0, side: 0, preview: 0, rail: 0, terminal: 0, tree: 0, narrowTree: false, wideTreeHidden: false, treeOff: false }
+  try { Object.assign(sizes, JSON.parse(readSkinStoredText(win, SIZES_KEY) || '{}')) } catch {}
+  if (sizes.sidebar > 0) sizes.sidebar = Math.min(Math.max(sizes.sidebar, SIDEBAR_MIN), SIDEBAR_MAX)
   try {
     // The width the first version of this kept on its own.
-    const legacy = Number(win.localStorage?.getItem('claude-chat-look.side-width'))
+    const legacy = Number(readSkinStoredText(win, 'claude-chat-look.side-width'))
     if (!sizes.side && legacy > 0) sizes.side = legacy
+    // Widths kept apart by an earlier version become the one panel width.
+    if (sizes.side || sizes.preview) sizes.side = sizes.preview = sizes.side || sizes.preview
   } catch {}
-  const saveSizes = () => { try { win.localStorage?.setItem(SIZES_KEY, JSON.stringify(sizes)) } catch {} }
-  const shown = node => Boolean(node) && node.getAttribute('style')?.includes('display: none') !== true && node.checkVisibility?.() !== false
+  const saveSizes = () => writeSkinStoredText(win, SIZES_KEY, JSON.stringify(sizes))
+  const shown = node => Boolean(node) && node.getAttribute('style')?.includes('display: none') !== true && node.checkVisibility?.() !== false && !node.closest('[data-claude-tab-hidden]')
   const groupWrap = id => doc.querySelector(`[data-tree-group='${id}']:not([data-pane-host])`)?.parentElement || null
   // The right column: the zone of the root row holding Changes, Files or the terminal.
   const sideColumn = () => {
@@ -14948,9 +18084,12 @@ function installClaudePaneTools({ runAction, listActions, paneVisibility, reveal
     const style = wrap.getAttribute('style') || ''
     return /display:\s*none|flex:\s*0 0/.test(style) ? null : wrap
   }
+  const isRtlLayout = () => root.dir === 'rtl'
   const sessionsLeft = wrap => {
     const main = groupWrap('grp-main')
-    return !main || Boolean(wrap.compareDocumentPosition(main) & win.Node.DOCUMENT_POSITION_FOLLOWING)
+    if (!main) return true
+    const before = Boolean(wrap.compareDocumentPosition(main) & win.Node.DOCUMENT_POSITION_FOLLOWING)
+    return isRtlLayout() ? !before : before
   }
   // The sash on the edge between two neighbours: either's own separator there.
   const sashBetween = (before, after, axis) => {
@@ -14988,24 +18127,40 @@ function installClaudePaneTools({ runAction, listActions, paneVisibility, reveal
   const clamp = (value, min, max) => Math.round(Math.min(Math.max(value, min), Math.max(min, max)))
   // Room for one column: the window right of the session list, less the
   // conversation's minimum and the other column's width.
-  const columnMax = other => win.innerWidth - (doc.querySelector("[data-tree-group='grp-sessions']")?.getBoundingClientRect().right || 0) -
+  const sessionsUsed = () => {
+    const r = doc.querySelector("[data-tree-group='grp-sessions']")?.getBoundingClientRect()
+    return !r || r.width <= 0 ? 0 : r.left > win.innerWidth / 2 ? Math.max(0, win.innerWidth - r.left) : Math.max(0, r.right)
+  }
+  const columnMax = other => win.innerWidth - sessionsUsed() -
     CONVERSATION_MIN - (other && shown(other) ? other.getBoundingClientRect().width : 0)
   // (A file joined to or laid over the Files card is part of it, not a neighbour.)
-  const sideMax = () => columnMax(root.hasAttribute('data-claude-file-joined') || root.hasAttribute('data-claude-file-over') ? null : layout().preview)
-  const previewMax = () => columnMax(layout().column)
+  const sideMax = (state = layout()) => columnMax(root.hasAttribute('data-claude-file-joined') || root.hasAttribute('data-claude-file-over') ? null : state.preview)
+  const previewMax = (state = layout()) => columnMax(state.column)
   // The joined file + Files card (Claude's Files card with a file open) is
   // as wide as the Files card alone (one card in Claude), and holds the tree
   // at its own width.
   const FILES_SPLIT_MIN = 400, CARD_DEFAULT = 320, TREE_DEFAULT = 240, TREE_MIN = 160
-  let lastFileTab = '', hadFileTabs = false
-  const cardWidth = () => clamp(sizes.side || CARD_DEFAULT, SIDE_MIN, columnMax(null))
+  let lastFileTab = '', hadFileTabs = false, cachedCapRight = -1, cachedCardWidth = CARD_DEFAULT, lastCapWidth = 0
+  const captionRight = () => {
+    if (cachedCapRight >= 0 && lastCapWidth === win.innerWidth) return cachedCapRight
+    lastCapWidth = win.innerWidth
+    const c = doc.querySelector("[data-titlebar-cluster='right']")
+    if (!c) return 0
+    cachedCapRight = Math.max(0, Math.round(win.innerWidth - c.getBoundingClientRect().right))
+    return cachedCapRight
+  }
+  const cardWidth = () => {
+    const cap = captionRight(), minW = cap > 40 ? Math.min(SIDE_MIN + cap, 460) : SIDE_MIN
+    cachedCardWidth = clamp(sizes.side || Math.max(CARD_DEFAULT, minW), minW, columnMax(null))
+    return cachedCardWidth
+  }
   const treeWidth = () => clamp(sizes.tree || TREE_DEFAULT, TREE_MIN, cardWidth() - TREE_MIN)
   // A root custom property write restyles the whole page, an unchanged one too.
   const setVar = (name, value) => { if (root.style.getPropertyValue(name) !== value) value ? root.style.setProperty(name, value) : root.style.removeProperty(name) }
-  const applySizes = () => {
+  const applySizes = (now = layout()) => {
     // Every measure before any write: a write between two reads lays the page out again.
     const card = cardWidth(), tree = clamp(sizes.tree || TREE_DEFAULT, TREE_MIN, card - TREE_MIN)
-    const now = layout(), detached = root.hasAttribute('data-claude-file-joined') || root.hasAttribute('data-claude-file-over')
+    const detached = root.hasAttribute('data-claude-file-joined') || root.hasAttribute('data-claude-file-over')
     let side, preview
     if (!detached && sizes.side && sizes.preview && shown(now.column) && now.preview) {
       // Both columns are ours (the browser beside Files): the room is shared
@@ -15016,8 +18171,8 @@ function installClaudePaneTools({ runAction, listActions, paneVisibility, reveal
       side = clamp(sizes.side, SIDE_MIN, room - SIDE_MIN)
       preview = clamp(sizes.preview, SIDE_MIN, room - side)
     } else {
-      side = sizes.side ? clamp(sizes.side, SIDE_MIN, sideMax()) : 0
-      preview = sizes.preview ? clamp(sizes.preview, SIDE_MIN, previewMax()) : 0
+      side = sizes.side ? clamp(sizes.side, SIDE_MIN, sideMax(now)) : 0
+      preview = sizes.preview ? clamp(sizes.preview, SIDE_MIN, previewMax(now)) : 0
     }
     setVar('--cs-rail-width', sizes.sidebar ? sizes.sidebar + 'px' : '')
     setVar('--cs-files-card', card + 'px')
@@ -15088,12 +18243,12 @@ function installClaudePaneTools({ runAction, listActions, paneVisibility, reveal
   }
   const markSashes = () => {
     // The bounds follow the layout (a column opening or closing beside them).
-    applySizes()
     const state = layout()
+    applySizes(state)
     setFlag('data-claude-rail-open', state.railOpen)
     setFlag('data-claude-terminal-open', state.terminalOpen)
     setFlag('data-claude-rail-both', state.bothRail)
-    if (state.column) setAttr(state.column, 'data-claude-side-column', '')
+    if (state.column) setAttributeIfChanged(state.column, 'data-claude-side-column', '')
     for (const node of doc.querySelectorAll('[data-claude-side-column]')) if (node !== state.column) node.removeAttribute('data-claude-side-column')
     // A file open in the preview zone beside an open Files card reads as one
     // card, as in Claude Code: the file on the left, the tree on the right.
@@ -15137,11 +18292,11 @@ function installClaudePaneTools({ runAction, listActions, paneVisibility, reveal
     else {
       // (Judged by the page, not by what showed before: a blank page coming
       // forward is never one the user had open, one with a page is.)
-      const blank = browserAside && /^about:blank$/.test(browserAside.querySelector("input[aria-label='Address']")?.value || '')
+      const blank = browserAside && /^about:blank$/.test(browserAside.querySelector(localizedLabels("input[aria-label='Address']"))?.value || '')
       if (hadFileTabs && blank) {
         const tabId = 'preview-tile:' + browserAside.getAttribute('data-preview-browser')
         win.setTimeout(() => {
-          const close = [...doc.querySelectorAll("[role='tab'][data-tree-tab]")].find(tab => tab.getAttribute('data-tree-tab') === tabId)?.querySelector("button[aria-label='Close']")
+          const close = [...doc.querySelectorAll("[role='tab'][data-tree-tab]")].find(tab => tab.getAttribute('data-tree-tab') === tabId)?.querySelector(localizedLabels("button[aria-label='Close']"))
           if (!close) return
           root.setAttribute('data-claude-pass-close', '')
           try { close.click() } finally { root.removeAttribute('data-claude-pass-close') }
@@ -15158,7 +18313,7 @@ function installClaudePaneTools({ runAction, listActions, paneVisibility, reveal
       : !joined ? (!filesOn ? '' : sizes.treeOff ? 'empty' : filesWide ? 'split' : '')
       : wide ? (sizes.wideTreeHidden ? 'file' : 'both') : (sizes.narrowTree ? 'tree' : 'file')
     if ((root.getAttribute('data-claude-files-view') || '') !== view) view ? root.setAttribute('data-claude-files-view', view) : root.removeAttribute('data-claude-files-view')
-    if (state.preview) setAttr(state.preview, 'data-claude-preview-column', '')
+    if (state.preview) setAttributeIfChanged(state.preview, 'data-claude-preview-column', '')
     for (const node of doc.querySelectorAll('[data-claude-preview-column]')) if (node !== state.preview) node.removeAttribute('data-claude-preview-column')
     const roles = new Map()
     const side = state.column && sashBetween(state.column.previousElementSibling, state.column, 'x')
@@ -15236,6 +18391,14 @@ function installClaudePaneTools({ runAction, listActions, paneVisibility, reveal
     root.setAttribute('data-claude-side-resizing', role === 'terminal' ? 'y' : 'x')
     const toward = role === 'sidebar' && !sessionsLeft(target) ? -1 : 1
     const id = role === 'zone' ? zoneId(target) : ''
+    // A sidebar width relays out the whole window: once a frame is enough,
+    // with the last one flushed on release so the final width is exact.
+    let sidebarFrame = 0
+    const applySidebar = () => {
+      sidebarFrame = 0
+      applySizes()
+      schedule()
+    }
     const move = moveEvent => {
       moveEvent.preventDefault()
       if (role === 'zone') {
@@ -15246,15 +18409,18 @@ function installClaudePaneTools({ runAction, listActions, paneVisibility, reveal
       }
       if (role === 'sidebar') {
         sizes.sidebar = clamp(startWidth + toward * (moveEvent.clientX - startX), SIDEBAR_MIN, Math.min(SIDEBAR_MAX, win.innerWidth - CONVERSATION_MIN))
+        if (!sidebarFrame) sidebarFrame = win.requestAnimationFrame(applySidebar)
+        return
       } else if (role === 'card') {
-        sizes.side = clamp(startWidth - (moveEvent.clientX - startX), SIDE_MIN, Math.min(columnMax(null), room))
+        // (One side panel width, whichever pane shows: Claude's.)
+        sizes.side = sizes.preview = clamp(startWidth - (moveEvent.clientX - startX), SIDE_MIN, Math.min(columnMax(null), room))
         schedule()
       } else if (role === 'tree') {
         // The tree on the left (Files ⋮ > File tree position) grows to the right.
         const toward = root.hasAttribute('data-claude-tree-left') ? -1 : 1
         sizes.tree = clamp(startWidth - toward * (moveEvent.clientX - startX), TREE_MIN, cardWidth() - TREE_MIN)
       } else if (role === 'side' || role === 'preview') {
-        sizes[role] = clamp(startWidth - (moveEvent.clientX - startX), SIDE_MIN, limit)
+        sizes.side = sizes.preview = clamp(startWidth - (moveEvent.clientX - startX), SIDE_MIN, limit)
         schedule()
       } else if (role === 'rail') {
         const min = Math.min(50, (railPaneMin / box.width) * 100)
@@ -15270,6 +18436,10 @@ function installClaudePaneTools({ runAction, listActions, paneVisibility, reveal
       doc.removeEventListener('pointermove', move, true)
       doc.removeEventListener('pointerup', up, true)
       doc.removeEventListener('pointercancel', up, true)
+      if (sidebarFrame) {
+        win.cancelAnimationFrame(sidebarFrame)
+        applySidebar()
+      }
       root.removeAttribute('data-claude-side-resizing')
       saveSizes()
     }
@@ -15316,6 +18486,8 @@ function installClaudePaneTools({ runAction, listActions, paneVisibility, reveal
   const place = () => {
     frame = 0
     if (disposed) return
+    shownThisPass = new Map()
+    win.queueMicrotask(() => { shownThisPass = null })
     markSashes()
     const cluster = doc.querySelector("[data-titlebar-cluster='right']")
     if (!cluster) return
@@ -15353,34 +18525,186 @@ function installClaudePaneTools({ runAction, listActions, paneVisibility, reveal
         else tool.element.removeAttribute('data-claude-tip-note')
       }
     }
+    // A pane opened any way (a shortcut, the palette) takes the empty panel's place.
+    const anyOpen = openPanes().length > 0
+    if (picker && anyOpen) closePicker()
+    // The last browser tab closed: the empty panel shows, not nothing.
+    if (!anyOpen && root.hasAttribute('data-claude-empty-after-close')) {
+      root.removeAttribute('data-claude-empty-after-close')
+      if (!picker) openPicker()
+    }
+    const emptyPanel = Boolean(picker)
+    const panelOpen = anyOpen || emptyPanel
+    if (panelToggle) setActive(panelToggle, panelOpen)
+    // Claude's side panel header sits on the panel itself, 8px in from its left
+    // edge (the shown column, or the empty panel), up to the bar's own buttons.
+    if (tabStrip) {
+      const now = applyTabs()
+      // Claude's side panel is one fixed frame at the right edge: the shown pane's
+      // column (or the empty picker) sits on it and the conversation makes room,
+      // so every pane is one size and switching moves nothing.
+      // (Not while a file is joined to the Files card: that card spans two columns.)
+      const detached = root.hasAttribute('data-claude-file-joined') || root.hasAttribute('data-claude-file-over')
+      const framed = panelOpen && !detached && !root.hasAttribute('data-claude-expanded')
+      if (root.hasAttribute(FRAME) !== framed) root.toggleAttribute(FRAME, framed)
+      // The shown pane's column is marked here, in the same pass that brings it out
+      // from behind its tab (another pass names the columns a frame later).
+      // The skin's own pane sits on the frame as the empty panel does.
+      const skinShown = framed && anyOpen && Boolean(toolById(activeTab)?.skin)
+      if (skinPanes) {
+        skinPanes.show(skinShown ? activeTab : null)
+        const paneHost = skinPanes.element
+        if (skinShown) {
+          if (!paneHost.isConnected) doc.body.append(paneHost)
+          const box = groupWrap('grp-main')?.getBoundingClientRect()
+          if (box) { paneHost.style.top = box.top + 'px'; paneHost.style.height = box.height + 'px' }
+        } else if (paneHost.isConnected) paneHost.remove()
+      }
+      const paneColumn = framed && anyOpen && !skinShown ? (activeTab === 'browser' ? now.preview : now.column) : null
+      for (const node of doc.querySelectorAll('[' + PANE + ']')) if (node !== paneColumn) node.removeAttribute(PANE)
+      if (paneColumn && !paneColumn.hasAttribute(PANE)) paneColumn.setAttribute(PANE, '')
+      const main = groupWrap('grp-main')
+      // (Only the empty panel needs room made: a pane's column takes its own.)
+      const room = framed && (emptyPanel || skinShown)
+      for (const node of doc.querySelectorAll('[data-claude-picker-room]')) if (node !== main || !room) node.removeAttribute('data-claude-picker-room')
+      if (room && main && !main.hasAttribute('data-claude-picker-room')) main.setAttribute('data-claude-picker-room', '')
+      const frameWidth = cachedCardWidth
+      setVar('--cs-panel-width', framed ? frameWidth + 'px' : '')
+      let edge = null
+      if (framed) edge = win.innerWidth - frameWidth
+      else if (anyOpen) {
+        const lefts = [now.column, now.preview].filter(node => node && shown(node) && node.getBoundingClientRect().width > 0).map(node => node.getBoundingClientRect().left)
+        if (lefts.length) edge = Math.min(...lefts)
+      }
+      const floatShown = activeTab === 'terminal' && !floating
+      if (floatButton.style.display !== (floatShown ? '' : 'none')) floatButton.style.display = floatShown ? '' : 'none'
+      const expandedNow = root.hasAttribute('data-claude-expanded')
+      const expandShown = expandedNow || ((activeTab === 'browser' || activeTab === 'terminal' || activeTab === 'review') && !(floating && activeTab === 'terminal'))
+      if (expandPane.style.display !== (expandShown ? '' : 'none')) expandPane.style.display = expandShown ? '' : 'none'
+      // Expanded, it reads "Show session" with Claude's inward arrows.
+      const mode = expandedNow ? 'restore' : 'expand ' + activeTab
+      if (expandMode !== mode) {
+        expandMode = mode
+        const label = skinText(expandedNow ? 'Show session' : { terminal: 'Expand terminal', review: 'Expand Changes' }[activeTab] || 'Expand browser')
+        const glyph = claudeGlyph(doc, CLAUDE_PANE_ICONS[expandedNow ? 'collapse' : 'expand'])
+        glyph.setAttribute('aria-hidden', 'true')
+        const text = doc.createElement('span')
+        text.textContent = skinText('Show session')
+        expandPane.replaceChildren(...(expandedNow ? [glyph, text] : [glyph]))
+        expandPane.toggleAttribute('data-claude-wide', expandedNow)
+        expandPane.setAttribute('aria-label', label)
+        expandPane.title = label
+      }
+      const display = edge === null || (floating && !tabOrder.length && !emptyPanel) ? 'none' : ''
+      if (tabStrip.style.display !== display) tabStrip.style.display = display
+      // Claude's bar holds the shown pane's own tabs, then the other panes and +.
+      const header = display === '' ? liftableTabs(now) : null
+      for (const node of doc.querySelectorAll('[' + LIFTED + ']')) if (node !== header) node.removeAttribute(LIFTED)
+      // The terminal's own buttons ride in the bar, left of float (Claude's).
+      const row = header?.closest('[data-panel-header]') || null
+      const termActions = activeTab === 'terminal' ? row?.querySelector("[data-claude-terminal-header='actions']") || null : null
+      for (const node of doc.querySelectorAll('[' + LIFTED_ACTIONS + ']')) if (node !== termActions) node.removeAttribute(LIFTED_ACTIONS)
+      if (termActions) {
+        setVar('--cs-lifted-actions-right', Math.round(win.innerWidth - floatButton.getBoundingClientRect().left + 4) + 'px')
+        if (!termActions.hasAttribute(LIFTED_ACTIONS)) termActions.setAttribute(LIFTED_ACTIONS, '')
+      }
+      // A header row with nothing left in it folds away (Claude's card): the
+      // browser's, and the terminal's while it has one terminal (no tab row).
+      const bare = row && (activeTab === 'browser' || (activeTab === 'terminal' && !row.querySelector("[data-claude-terminal-header='tabs']"))) ? row : null
+      for (const node of doc.querySelectorAll('[' + BARE + ']')) if (node !== bare) node.removeAttribute(BARE)
+      if (bare && !bare.hasAttribute(BARE)) bare.setAttribute(BARE, '')
+      if (display === '') {
+        const end = (termActions || (floatShown ? floatButton : expandShown ? expandPane : panelToggle)).getBoundingClientRect().left - 8
+        const left = Math.round(edge + 8)
+        const width = Math.max(0, Math.round(end - left))
+        if (tabStrip.style.left !== left + 'px') tabStrip.style.left = left + 'px'
+        const chips = header ? tabOrder.filter(id => id !== activeTab) : tabOrder
+        // Claude's pills give way to ⌄ once they run short.
+        // (Room left beside the shown pane's own tabs, as laid out a frame ago.)
+        // Lifted before it is measured: in its card the tab row stretches across the header.
+        if (header) {
+          setVar('--cs-lifted-max', (chips.length === 0 ? Math.max(0, width - 32) : Math.round(width / 2)) + 'px')
+          if (!header.hasAttribute(LIFTED)) header.setAttribute(LIFTED, '')
+        }
+        const liftedWidth = header ? Math.round(header.getBoundingClientRect().width) : 0
+        const collapsed = chips.length > (header ? 0 : 1) && chips.length * 100 + liftedWidth + 32 > width
+        const signature = tabOrder.join(',') + '|' + activeTab + '|' + collapsed + '|' + Boolean(header) + '|' + paneName('browser')
+        if (signature !== tabsSignature) {
+          tabsSignature = signature
+          // Tabs keep the order they opened in; the shown pane's own tabs ride in
+          // a slot at its place (Claude does not move the picked tab first).
+          const items = collapsed ? [header ? 'slot' : activeTab] : tabOrder.map(id => header && id === activeTab ? 'slot' : id)
+          tabList.replaceChildren(...items.filter(Boolean).map(id => id === 'slot' ? liftedSlot : tabChip(id)))
+          // The shown pane's tabs lifted into the slot: Tab still reaches a chip.
+          if (!tabList.querySelector("[data-claude-side-tab][tabindex='0']")) tabList.querySelector('[data-claude-side-tab]')?.setAttribute('tabindex', '0')
+          tabsMore.style.display = collapsed ? '' : 'none'
+        }
+        const stripWidth = header ? '' : width + 'px'
+        const stripMaxWidth = width + 'px'
+        if (tabStrip.style.width !== stripWidth) tabStrip.style.width = stripWidth
+        if (tabStrip.style.maxWidth !== stripMaxWidth) tabStrip.style.maxWidth = stripMaxWidth
+        if (header) {
+          if (liftedSlot.style.width !== liftedWidth + 'px') liftedSlot.style.width = liftedWidth + 'px'
+          // Each lifted tab leads with its pane's glyph, as the other tabs do (Claude's).
+          const icon = CLAUDE_PANE_ICONS[toolById(activeTab)?.icon]
+          if (icon && liftedIcon !== icon) {
+            liftedIcon = icon
+            setVar('--cs-lifted-icon', 'url("data:image/svg+xml,' + encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" fill="none" stroke="black" stroke-width="1.25" stroke-linecap="round" stroke-linejoin="round">' + icon + '</svg>') + '")')
+          }
+          setVar('--cs-lifted-left', Math.round(liftedSlot.getBoundingClientRect().left) + 'px')
+        }
+      }
+      // The floating terminal sits over the conversation's top left corner, or
+      // where it was dragged (kept inside the window).
+      if (floating) {
+        const main = groupWrap('grp-main')
+        const x = floatAt ? floatAt.x : main ? main.getBoundingClientRect().left + 16 : 248
+        const y = floatAt ? floatAt.y : 56
+        // At least 240 × 160, at most the window.
+        const width = Math.round(Math.min(Math.max(floatSize ? floatSize.width : 320, 240), win.innerWidth))
+        const height = Math.round(Math.min(Math.max(floatSize ? floatSize.height : 240, 160), win.innerHeight))
+        setVar('--cs-float-width', width + 'px')
+        setVar('--cs-float-height', height + 'px')
+        setVar('--cs-float-left', Math.round(Math.min(Math.max(x, 0), win.innerWidth - width)) + 'px')
+        setVar('--cs-float-top', Math.round(Math.min(Math.max(y, 0), win.innerHeight - height)) + 'px')
+      }
+    }
   }
   const schedule = () => { if (!frame && !disposed) frame = win.requestAnimationFrame(place) }
+  // Another session focused: its own side panes show.
+  if (skinPanes) offs.push(skinPanes.subscribe(schedule))
+  // The buttons are built once; a language switch renames them.
+  const relabel = (element, text) => { if (element) { element.setAttribute('aria-label', text); element.title = text } }
+  offs.push(onSkinLanguageChange(win, () => {
+    for (const tool of tools) relabel(tool.element, tool.label)
+    relabel(jobs, skinText('nav-cron'))
+    relabel(more, skinText('view-options'))
+    relabel(tabsMore, skinText('open-tabs'))
+    relabel(addPane, skinText('add-panel'))
+    relabel(floatButton, skinText('Float the terminal'))
+    relabel(group?.querySelector("[data-claude-pane-tool='details']"), skinText('Session details'))
+    tabList?.setAttribute('aria-label', skinText('side-panel'))
+    // (The expand toggle is rewritten by the next pass.)
+    expandMode = ''
+    schedule()
+  }))
   const onPointer = event => { if (menu && !menu.contains(event.target) && !more?.contains(event.target)) closeMenu() }
   // Escape closes the menu onto its button; the arrows, Home and End walk its
   // rows round, as in Claude's menus.
   const onKey = event => {
     if (!menu) return
     if (event.key === 'Escape') { closeMenu(); more?.focus(); return }
-    if (!['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(event.key)) return
-    const rows = [...menu.querySelectorAll('[role=menuitem]')]
-    if (!rows.length) return
-    event.preventDefault()
-    const at = rows.indexOf(doc.activeElement)
-    const next = event.key === 'Home' ? 0 : event.key === 'End' ? rows.length - 1
-      : at < 0 ? (event.key === 'ArrowDown' ? 0 : rows.length - 1)
-      : (at + (event.key === 'ArrowDown' ? 1 : -1) + rows.length) % rows.length
-    rows[next].focus()
+    moveMenuFocus(menu, event)
   }
   // Batches only inside regions Hermes redraws all the time (xterm, thread, statusbar, popper, editor, diffs, the session list's rows)
   // never change what this places; they used to wake it many times a second.
-  const outside = records => records.some(record => { const node = record.target.nodeType === 1 ? record.target : record.target.parentElement; return !node?.closest(".xterm, [data-slot='thread'], [data-slot='statusbar'], [data-radix-popper-content-wrapper], .cm-editor, [data-claude-changes-diffs], [data-tree-group='grp-sessions'] *, [contenteditable='true'], textarea") })
-  const observer = new win.MutationObserver(records => { if (outside(records)) schedule() })
-  observer.observe(doc.body, { childList: true, subtree: true, attributes: true, attributeFilter: ['style', 'class', 'hidden', 'data-pane-hidden'] })
+  const observer = watchBodyOutsideRegions(win, doc, ".xterm, [data-slot='thread'], [data-slot='statusbar'], [data-radix-popper-content-wrapper], .cm-editor, [data-claude-changes-diffs], [data-tree-group='grp-sessions'] *, [contenteditable='true'], textarea", schedule, { childList: true, subtree: true, attributes: true, attributeFilter: ['style', 'class', 'hidden', 'data-pane-hidden'] })
   doc.addEventListener('pointerdown', onPointer, true)
   doc.addEventListener('keydown', onKey, true)
   place()
   return () => {
     disposed = true
+    unfoldingSide = false
     observer.disconnect()
     if (frame) win.cancelAnimationFrame(frame)
     for (const off of offs) try { off() } catch {}
@@ -15388,7 +18712,7 @@ function installClaudePaneTools({ runAction, listActions, paneVisibility, reveal
     doc.removeEventListener('keydown', onKey, true)
     closeMenu()
     group?.remove()
-    group = more = null
+    group = more = panelToggle = addPane = null
   }
 }
 
@@ -15399,34 +18723,44 @@ function installClaudePaneTools({ runAction, listActions, paneVisibility, reveal
 // the theme is not Claude Skin or no composer is on screen.
 const CLAUDE_APPROVAL_TRIGGER = "[data-slot='statusbar'] button[aria-haspopup='menu']:has(> svg[class*='tabler-icon-bolt'])"
 const CLAUDE_COMPOSER_BOX = "[data-slot='composer-root'] [data-slot='composer-fade'] > div:last-child > div:has([data-slot='composer-rich-input'])"
-const CLAUDE_MODEL_PILL = "[data-slot='composer-root'] button[data-tour='model-pill']"
-const CLAUDE_DICTATION_ANCHOR = "[data-slot='composer-root'] [data-slot='fan-menu-anchor']:has(button:is([aria-label='Voice dictation'], [aria-label='Stop dictation'], [aria-label='Transcribing dictation'], [aria-label='Dictée vocale']))"
+const CLAUDE_DICTATION_ANCHOR = "[data-slot='composer-root'] [data-slot='fan-menu-anchor']:has(button:is([aria-label='Voice dictation'], [aria-label='Stop dictation'], [aria-label='Transcribing dictation']))"
 
 function installClaudeApprovalDock({ document: doc = globalThis.document, window: win = globalThis.window } = {}) {
+  const LEADING_BUTTONS_END = 104
+  const BUTTON_ROW_CENTRE_FROM_BOTTOM = 22
   let frame = 0, disposed = false, docked = null
   const release = () => {
     if (!docked) return
     delete docked.dataset.claudeDocked
+    delete docked.dataset.claudeDockedRtl
     docked.style.removeProperty('--cs-dock-left')
+    docked.style.removeProperty('--cs-dock-right')
     docked.style.removeProperty('--cs-dock-top')
     docked = null
   }
   const place = () => {
     frame = 0
     if (disposed) return
-    // Claude's permission mode ("Auto") opens the toolbar under the box: dock
-    // at the box's left edge, on the model pill's line.
     const trigger = doc.querySelector(CLAUDE_APPROVAL_TRIGGER)
     const box = doc.querySelector(CLAUDE_COMPOSER_BOX)?.getBoundingClientRect()
-    const pill = doc.querySelector(CLAUDE_MODEL_PILL)?.getBoundingClientRect()
-    const rect = box && box.width > 0 ? { right: box.left + 2, top: pill && pill.height ? pill.top : box.bottom + 4, height: pill && pill.height ? pill.height : 24 } : null
-    const active = doc.documentElement.dataset.claudeChatLook === 'true' && trigger && rect
+    const active = doc.documentElement.dataset.claudeChatLook === 'true' && trigger && box && box.width > 0
     if (docked && docked !== trigger) release()
     if (!active) return release()
     docked = trigger
     if (!('claudeDocked' in trigger.dataset)) trigger.dataset.claudeDocked = ''
-    const left = Math.round(rect.right) + 'px', top = Math.round(rect.top + rect.height / 2) + 'px'
-    if (trigger.style.getPropertyValue('--cs-dock-left') !== left) trigger.style.setProperty('--cs-dock-left', left)
+    const rtl = doc.documentElement.dir === 'rtl'
+    if (rtl) {
+      if (!('claudeDockedRtl' in trigger.dataset)) trigger.dataset.claudeDockedRtl = ''
+      const right = Math.round(win.innerWidth - box.right + LEADING_BUTTONS_END) + 'px'
+      if (trigger.style.getPropertyValue('--cs-dock-right') !== right) trigger.style.setProperty('--cs-dock-right', right)
+      if (trigger.style.getPropertyValue('--cs-dock-left')) trigger.style.removeProperty('--cs-dock-left')
+    } else {
+      if ('claudeDockedRtl' in trigger.dataset) delete trigger.dataset.claudeDockedRtl
+      const left = Math.round(box.left + LEADING_BUTTONS_END) + 'px'
+      if (trigger.style.getPropertyValue('--cs-dock-left') !== left) trigger.style.setProperty('--cs-dock-left', left)
+      if (trigger.style.getPropertyValue('--cs-dock-right')) trigger.style.removeProperty('--cs-dock-right')
+    }
+    const top = Math.round(box.bottom - BUTTON_ROW_CENTRE_FROM_BOTTOM) + 'px'
     if (trigger.style.getPropertyValue('--cs-dock-top') !== top) trigger.style.setProperty('--cs-dock-top', top)
   }
   const schedule = () => { if (!frame && !disposed) frame = win.requestAnimationFrame(place) }
@@ -15434,7 +18768,7 @@ function installClaudeApprovalDock({ document: doc = globalThis.document, window
   // other DOM change just checks the anchors are the same elements: measuring
   // on every change forced a layout of the whole page many times a second.
   let anchors = [], lastLook = null, checkFrame = 0
-  const anchorsNow = () => [doc.querySelector(CLAUDE_APPROVAL_TRIGGER), doc.querySelector(CLAUDE_COMPOSER_BOX), doc.querySelector(CLAUDE_MODEL_PILL), doc.querySelector("[data-tree-group='grp-main']:not([data-pane-host])")]
+  const anchorsNow = () => [doc.querySelector(CLAUDE_APPROVAL_TRIGGER), doc.querySelector(CLAUDE_COMPOSER_BOX), doc.querySelector("[data-tree-group='grp-main']:not([data-pane-host])")]
   const resize = typeof win.ResizeObserver === 'function' ? new win.ResizeObserver(() => { if (!disposed) place() }) : null
   const check = () => {
     checkFrame = 0
@@ -15448,9 +18782,7 @@ function installClaudeApprovalDock({ document: doc = globalThis.document, window
     schedule()
   }
   const queueCheck = () => { if (!checkFrame && !disposed) checkFrame = win.requestAnimationFrame(check) }
-  const outside = records => records.some(record => { const node = record.target.nodeType === 1 ? record.target : record.target.parentElement; return !node?.closest(".xterm, [data-slot='thread'], [data-radix-popper-content-wrapper], .cm-editor, [data-claude-changes-diffs], [contenteditable='true'], textarea") })
-  const observer = new win.MutationObserver(records => { if (outside(records)) queueCheck() })
-  observer.observe(doc.body, { childList: true, subtree: true })
+  const observer = watchBodyOutsideRegions(win, doc, ".xterm, [data-slot='thread'], [data-radix-popper-content-wrapper], .cm-editor, [data-claude-changes-diffs], [contenteditable='true'], textarea", queueCheck)
   const themeObserver = new win.MutationObserver(queueCheck)
   themeObserver.observe(doc.documentElement, { attributes: true, attributeFilter: ['data-hermes-theme', 'data-claude-chat-look'] })
   // The landing raises the same composer (data-claude-ascii-host moves the
@@ -15502,11 +18834,16 @@ function installClaudeBackendDock({ host: api = typeof host === 'undefined' ? nu
   // activity glyph; with Bots showing it is the only one left, and it is not
   // the backend.
   const backendTrigger = () => [...doc.querySelectorAll(CLAUDE_BACKEND_TRIGGER)].find(node => !/^(?:GPU|RAM)\b/.test(node.textContent.trim())) || null
-  // (Labelled "client …" / "backend …" against a remote backend; locally the
-  // client item is just "v1.2.3" or its commit.)
+  // (Labelled "client v…" / "backend v…" against a remote backend, by
+  // shell.statusbar.clientLabel / backendLabel in the app's language; locally
+  // the client item is just "v1.2.3" or its commit.)
+  const targetWords = target => hermesTexts(target + ' v\u0000', 'shell.statusbar.' + target + 'Label', '\u0000').map(label => label.split('\u0000')[0].replace(/\s*v$/, '').toLowerCase()).filter(Boolean)
+  const namesTarget = (node, target) => targetWords(target).some(word => node.textContent.trim().toLowerCase().startsWith(word))
   const pendingUpdates = () => [...doc.querySelectorAll(CLAUDE_VERSION_ITEMS)].filter(node =>
-    /^(?:(?:client|backend)\b|v\d|[0-9a-f]{7,40}\b)/i.test(node.textContent.trim()) && (node.classList.contains('text-primary') || node.querySelector("[class*='animate-spin']")))
-  const targetOf = node => /^backend\b/i.test(node.textContent.trim()) ? 'backend' : 'client'
+    (namesTarget(node, 'client') || namesTarget(node, 'backend') || /^(?:v\d|[0-9a-f]{7,40}\b)/i.test(node.textContent.trim())) && (node.classList.contains('text-primary') || node.querySelector("[class*='animate-spin']")))
+  const targetOf = node => namesTarget(node, 'backend') ? 'backend' : 'client'
+  const triggerLabel = trigger => [...trigger.childNodes].map(node => node.textContent).join(' ').replace(/\s+/g, ' ').trim()
+  const updatesKey = pending => pending.map(node => node.textContent.trim()).join(' · ') + (skin?.hasAttribute('data-claude-update-visible') ? ' · skin' : '')
   const updateIcon = target => {
     if (updateButtons.has(target)) return updateButtons.get(target)
     const button = doc.createElement('button')
@@ -15534,6 +18871,7 @@ function installClaudeBackendDock({ host: api = typeof host === 'undefined' ? nu
     docked = null
   }
   const place = () => {
+    if (frame) win.cancelAnimationFrame(frame)
     frame = 0
     if (disposed) return
     const trigger = backendTrigger()
@@ -15550,10 +18888,10 @@ function installClaudeBackendDock({ host: api = typeof host === 'undefined' ? nu
     if (trigger) {
       docked = trigger
       if (!('claudeBackendDock' in trigger.dataset)) trigger.dataset.claudeBackendDock = ''
-      const label = [...trigger.childNodes].map(node => node.textContent).join(' ').replace(/\s+/g, ' ').trim()
+      const label = triggerLabel(trigger)
       if (label && trigger.title !== label) trigger.title = label
       if (label && trigger.getAttribute('aria-label') !== label) trigger.setAttribute('aria-label', label)
-      const left = Math.round(Math.max(row.right + 6, edge - 22)) + 'px', top = Math.round(row.top + row.height / 2) + 'px'
+      const left = Math.round(Math.max(row.right + 6, edge - (trigger.getBoundingClientRect().width || 28))) + 'px', top = Math.round(row.top + row.height / 2) + 'px'
       if (trigger.style.getPropertyValue('--cs-dock-left') !== left) trigger.style.setProperty('--cs-dock-left', left)
       if (trigger.style.getPropertyValue('--cs-dock-top') !== top) trigger.style.setProperty('--cs-dock-top', top)
     } else release()
@@ -15562,26 +18900,26 @@ function installClaudeBackendDock({ host: api = typeof host === 'undefined' ? nu
     // backend update apart in Hermes, so each gets its own row (the client's
     // lowest); a local install has only the client's, which updates it all.
     const pending = pendingUpdates()
-    pendingKey = pending.map(node => node.textContent.trim()).join(' · ') + (skin?.hasAttribute('data-claude-update-visible') ? ' · skin' : '')
+    pendingKey = updatesKey(pending)
     const rows = ['client', 'backend'].map(target => [target, pending.find(node => targetOf(node) === target)]).filter(([, node]) => node)
     const skinShown = Boolean(skin?.isConnected && skin.hasAttribute('data-claude-update-visible'))
     const shown = rows.length + (skinShown ? 1 : 0), count = String(shown)
     if ((doc.documentElement.getAttribute('data-claude-update-shown') || '0') !== count) shown ? doc.documentElement.setAttribute('data-claude-update-shown', count) : doc.documentElement.removeAttribute('data-claude-update-shown')
     // (Remote, Hermes labels both items by target: the rows name theirs.)
-    const remote = [...doc.querySelectorAll(CLAUDE_VERSION_ITEMS)].some(node => /^(?:client|backend)\b/i.test(node.textContent.trim()))
+    const remote = [...doc.querySelectorAll(CLAUDE_VERSION_ITEMS)].some(node => namesTarget(node, 'client') || namesTarget(node, 'backend'))
     hideUpdates(rows.map(([target]) => target))
     rows.forEach(([target, node], index) => {
       const button = updateIcon(target)
-      const tip = 'Update available: ' + node.textContent.trim()
+      const tip = skinText('Update available: {0}', node.textContent.trim())
       if (button.title !== tip) { button.title = tip; button.setAttribute('aria-label', tip) }
       const busy = Boolean(node.querySelector("[class*='animate-spin']"))
       if (button.hasAttribute('data-busy') !== busy) button.toggleAttribute('data-busy', busy)
-      const text = !remote ? (busy ? 'Updating Hermes…' : 'Update available')
+      const text = skinText(!remote ? (busy ? 'Updating Hermes…' : 'Update available')
         : target === 'backend' ? (busy ? 'Updating backend…' : 'Backend update available')
-        : (busy ? 'Updating app…' : 'App update available')
+        : (busy ? 'Updating app…' : 'App update available'))
       if (button.lastChild.textContent !== text) button.lastChild.textContent = text
       // Above the line over the account row (the line sits 6px above the row).
-      const updateLeft = Math.round(row.left) + 'px', updateTop = Math.round(row.top - 26 - index * 28) + 'px'
+      const updateLeft = Math.round(row.left) + 'px', updateTop = Math.round(row.top - 26 - index * 32) + 'px'
       const updateWidth = Math.round(Math.max(row.width, edge - row.left)) + 'px'
       if (button.style.left !== updateLeft) button.style.left = updateLeft
       if (button.style.top !== updateTop) button.style.top = updateTop
@@ -15591,7 +18929,7 @@ function installClaudeBackendDock({ host: api = typeof host === 'undefined' ? nu
     // The skin's strip, the same way, above Hermes' rows, while its updater
     // marks it visible (and only while placed: unstyled it would show bare).
     if (skinShown) {
-      const skinLeft = Math.round(row.left) + 'px', skinTop = Math.round(row.top - 26 - rows.length * 28) + 'px'
+      const skinLeft = Math.round(row.left) + 'px', skinTop = Math.round(row.top - 26 - rows.length * 32) + 'px'
       const skinWidth = Math.round(Math.max(row.width, edge - row.left)) + 'px'
       if (skin.style.left !== skinLeft) skin.style.left = skinLeft
       if (skin.style.top !== skinTop) skin.style.top = skinTop
@@ -15618,11 +18956,16 @@ function installClaudeBackendDock({ host: api = typeof host === 'undefined' ? nu
       menuWatch.observe(menu, { childList: true, subtree: true, characterData: true })
       menuWatch.observe(docked, { attributes: true, childList: true, subtree: true, characterData: true })
     }
-    const label = [...docked.childNodes].map(node => node.textContent).join(' ').replace(/\s+/g, ' ').trim().replace(/^Backend\s*/i, '')
-    const column = [...menu.querySelectorAll('span')].find(node => /^Inference /.test(node.textContent.trim()))?.parentElement
+    // Hermes' trigger reads "Backend <state>" (shell.statusbar.backend and the state's key).
+    const fullLabel = triggerLabel(docked)
+    const backendWord = hermesTexts('Backend', 'shell.statusbar.backend').find(word => fullLabel.toLowerCase().startsWith(word.toLowerCase())) || ''
+    const label = fullLabel.slice(backendWord.length).trim()
+    const ready = hermesTexts('ready', 'shell.statusbar.gatewayReady').some(word => word.toLowerCase() === label.toLowerCase())
+    const inferenceWords = [...hermesTexts('Inference ready', 'shell.gatewayMenu.inferenceReady'), ...hermesTexts('Inference not ready', 'shell.gatewayMenu.inferenceNotReady')]
+    const column = [...menu.querySelectorAll('span')].find(node => inferenceWords.includes(node.textContent.trim()))?.parentElement
     let line = menu.querySelector('[data-claude-backend-state]')
     platforms(menu)
-    if (!label || /^ready$/i.test(label) || !column) { line?.remove(); watch(); return }
+    if (!label || ready || !column) { line?.remove(); watch(); return }
     const text = label.charAt(0).toUpperCase() + label.slice(1)
     if (!line) {
       line = doc.createElement('span')
@@ -15644,7 +18987,7 @@ function installClaudeBackendDock({ host: api = typeof host === 'undefined' ? nu
   const asked = new WeakSet()
   const PLATFORM_TONE = { connected: 'bg-primary', fatal: 'bg-destructive', startup_failed: 'bg-destructive', error: 'bg-destructive', disabled: 'bg-muted-foreground', not_configured: 'bg-muted-foreground' }
   const pretty = text => { const t = String(text || '').replace(/_/g, ' ').trim(); return t ? t.charAt(0).toUpperCase() + t.slice(1) : '' }
-  const isHermesSection = node => !node.hasAttribute('data-claude-platforms') && /^Messaging platforms$/i.test(node.firstElementChild?.textContent.trim() || '')
+  const isHermesSection = node => !node.hasAttribute('data-claude-platforms') && hermesTexts('Messaging platforms', 'shell.gatewayMenu.messagingPlatforms').includes(node.firstElementChild?.textContent.trim())
   const platforms = menu => {
     const ours = menu.querySelector('[data-claude-platforms]')
     if ([...menu.querySelectorAll('div')].some(isHermesSection)) { ours?.remove(); return }
@@ -15657,14 +19000,14 @@ function installClaudeBackendDock({ host: api = typeof host === 'undefined' ? nu
       if (disposed || !menu.isConnected || [...menu.querySelectorAll('div')].some(isHermesSection) || menu.querySelector('[data-claude-platforms]')) return
       const entries = Object.entries(status?.gateway_platforms || {}).sort(([a], [b]) => a.localeCompare(b))
       const rows = entries.length
-        ? entries.map(([key, platform]) => [key.split(':').pop(), pretty(platform?.state) || 'Unknown', PLATFORM_TONE[platform?.state] || 'bg-amber-500', platform?.error_message || ''])
-        : [['Messaging gateway', pretty(status?.gateway_state) || (status?.gateway_running === false ? 'Stopped' : 'Unknown'), status?.gateway_running ? 'bg-primary' : 'bg-amber-500', status?.gateway_exit_reason || '']]
+        ? entries.map(([key, platform]) => [key.split(':').pop(), pretty(platform?.state) || skinText('Unknown'), PLATFORM_TONE[platform?.state] || 'bg-amber-500', platform?.error_message || ''])
+        : [[skinText('Messaging gateway'), pretty(status?.gateway_state) || skinText(status?.gateway_running === false ? 'Stopped' : 'Unknown'), status?.gateway_running ? 'bg-primary' : 'bg-amber-500', status?.gateway_exit_reason || '']]
       const section = doc.createElement('div')
       section.setAttribute('data-claude-platforms', '')
       section.className = 'border-t border-border/50 px-3 py-2'
       const head = doc.createElement('div')
       head.className = 'text-[0.62rem] font-semibold uppercase tracking-[0.14em] text-muted-foreground/80'
-      head.textContent = 'Messaging platforms'
+      head.textContent = skinText('Messaging platforms')
       const list = doc.createElement('ul')
       list.className = 'mt-1.5 space-y-1'
       for (const [name, state, tone, reason] of rows) {
@@ -15684,7 +19027,6 @@ function installClaudeBackendDock({ host: api = typeof host === 'undefined' ? nu
         if (reason) {
           const why = doc.createElement('li')
           why.className = 'text-[0.66rem] text-muted-foreground'
-          why.setAttribute('data-claude-platform-reason', '')
           why.textContent = reason
           list.append(why)
         }
@@ -15706,9 +19048,9 @@ function installClaudeBackendDock({ host: api = typeof host === 'undefined' ? nu
     watchBar()
     const now = anchorsNow(), look = doc.documentElement.dataset.claudeChatLook === 'true'
     // (A change of the waiting updates re-places too.)
-    const key = pendingUpdates().map(node => node.textContent.trim()).join(' · ') + (skin?.hasAttribute('data-claude-update-visible') ? ' · skin' : '')
+    const key = updatesKey(pendingUpdates())
     // (Hermes relabels its trigger in place: the tooltip follows.)
-    const relabelled = docked && docked === now[0] && [...docked.childNodes].map(node => node.textContent).join(' ').replace(/\s+/g, ' ').trim() !== docked.title
+    const relabelled = docked && docked === now[0] && triggerLabel(docked) !== docked.title
     if (!relabelled && key === pendingKey && look === lastLook && now.length === anchors.length && now.every((node, i) => node === anchors[i])) return
     anchors = now
     lastLook = look
@@ -15717,9 +19059,7 @@ function installClaudeBackendDock({ host: api = typeof host === 'undefined' ? nu
     schedule()
   }
   const queueCheck = () => { if (!checkFrame && !disposed) checkFrame = win.requestAnimationFrame(check) }
-  const outside = records => records.some(record => { const node = record.target.nodeType === 1 ? record.target : record.target.parentElement; return !node?.closest(".xterm, [data-slot='thread'], [data-radix-popper-content-wrapper], .cm-editor, [data-claude-changes-diffs], [contenteditable='true'], textarea") })
-  const observer = new win.MutationObserver(records => { if (outside(records)) queueCheck() })
-  observer.observe(doc.body, { childList: true, subtree: true })
+  const observer = watchBodyOutsideRegions(win, doc, ".xterm, [data-slot='thread'], [data-radix-popper-content-wrapper], .cm-editor, [data-claude-changes-diffs], [contenteditable='true'], textarea", queueCheck)
   const themeObserver = new win.MutationObserver(queueCheck)
   themeObserver.observe(doc.documentElement, { attributes: true, attributeFilter: ['data-claude-chat-look'] })
   // (The skin's updater marks its strip visible or not.)
@@ -15743,9 +19083,11 @@ function installClaudeBackendDock({ host: api = typeof host === 'undefined' ? nu
   doc.addEventListener('animationend', onSlide, true)
   for (const type of ['pointerdown', 'keydown']) doc.addEventListener(type, onTrigger, true)
   const timer = win.setInterval(queueCheck, 2000)
+  const stopLanguage = onSkinLanguageChange(win, schedule)
   check()
   return () => {
     disposed = true
+    stopLanguage()
     observer.disconnect()
     themeObserver.disconnect()
     versionObserver.disconnect()
@@ -15781,227 +19123,58 @@ function installClaudeBackendDock({ host: api = typeof host === 'undefined' ? nu
 // above the composer.
 const CLAUDE_ASCII_GLYPHS = 'abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789'
 const CLAUDE_ASCII_CELL = { w: 8, h: 16, font: 11 }
+const CLAUDE_ASCII_FRAME_MS = 50
+const CLAUDE_ASCII_FRAME_WAKE_MARGIN_MS = 20
 
-// The palette's other backdrops, each on its own glyph ground (Halloween's
-// drifting fog, Christmas' garland, sky and snowdrifts, spring's meadow,
-// summer's sea and beach, autumn's leaf litter and gusts, winter's drifts,
-// icicles and frost, New Year's fireworks over a lit skyline), with ASCII figures
-// written into the same cells. Figures sit on a 1600x1000 field stretched
-// over the pane; those that stay put are kept whole at the edges. Colours
-// are [dark, light].
-// cast: [art, x, y, colour, opacity, motion, seconds, start]. left/right
-// cross the pane at y (x shifts the path), up/down cross it at x, bob floats
-// in place, fly streaks down and to the left, hang drops on a thread and
-// climbs back.
-const CLAUDE_ASCII_SCENES = {
-  halloween: {
-    colors: { pumpkin: ['#E8853D', '#B4551B'], bat: ['#A88BE0', '#5B3FA6'], ghost: ['#E6E3D8', '#55524A'], moon: ['#E9D9A6', '#8A6D1E'], slime: ['#86C46E', '#3D7A2A'], bone: ['#C9C5B8', '#6B675C'], fog: ['#968CBE', '#5A468C'] },
-    art: {
-      pumpkin: ['     _/', "  .-'  '-.", ' /  ^  ^  \\', '|    /\\    |', ' \\ \\/\\/\\/ /', "  '-.____.-'"],
-      pumpkinS: ['   _/', " .'  '.", '( ^  ^ )', " ' vvv '"],
-      ghost: ['  .--.', ' ( o o)', ' |  O |', ' |    |', " '\\/\\/'"],
-      bat: ['/\\^v^/\\'],
-      batS: ['^v^'],
-      spider: ['  //(oo)\\\\', '  \\\\ ^^ //'],
-      moon: ['    _..', "  .' .'", ' /  /', '|  |', ' \\  \\', "  '._'._", "      ''"],
-      grave: ['  .---.', ' / RIP \\', ' |     |', ' |     |', '_|_____|_'],
-      cat: [' /\\_/\\', '( o.o )', ' > ^ <', '  | |~']
-    },
-    cast: [
-      ['moon', 1330, 70, 'moon', 0.68, 'bob', 14, 0],
-      ['pumpkin', 140, 840, 'pumpkin', 0.75, 'bob', 7, 0],
-      ['pumpkinS', 1380, 880, 'pumpkin', 0.68, 'bob', 6, -3],
-      ['pumpkinS', 610, 900, 'pumpkin', 0.51, 'bob', 8, -5],
-      ['grave', 980, 860, 'bone', 0.51, 'bob', 20, 0],
-      ['cat', 380, 870, 'bone', 0.54, 'bob', 9, -2],
-      ['ghost', 0, 300, 'ghost', 0.51, 'left', 70, 0],
-      ['ghost', 0, 560, 'ghost', 0.34, 'right', 95, -40],
-      ['ghost', 820, 0, 'ghost', 0.31, 'up', 80, -30],
-      ['bat', 0, 140, 'bat', 0.71, 'right', 26, 0],
-      ['bat', 60, 190, 'bat', 0.51, 'right', 26, -1],
-      ['batS', 0, 240, 'bat', 0.59, 'left', 30, -9],
-      ['bat', 0, 420, 'bat', 0.42, 'left', 38, -20],
-      ['batS', 0, 90, 'bat', 0.51, 'right', 22, -14],
-      ['spider', 1100, 0, 'slime', 0.59, 'hang', 18, 0],
-      ['spider', 260, 0, 'slime', 0.42, 'hang', 23, -9]
-    ],
-    fall: { count: 26, glyphs: [',', "'", '*', '.'], colors: ['pumpkin', 'slime'], secs: [14, 26], opacity: [0.3, 0.5], drift: 60 },
-    twinkle: { count: 34, glyphs: ['.', '*', '+'], colors: ['moon', 'bat'], opacity: [0.3, 0.6], top: 0.6 }
-  },
-  christmas: {
-    colors: { pine: ['#57AB5A', '#2D6A30'], red: ['#E5534B', '#B3261E'], gold: ['#E3B341', '#8F6400'], snow: ['#E6EDF3', '#57606A'] },
-    art: {
-      tree: ['      *', '     /o\\', '    /~~*\\', '   /o ~~ \\', '  /~~*~~o~\\', ' /o~~ *~~~*\\', '/~~*~~o~~ ~~\\', '     |_|'],
-      treeS: ['    *', '   /o\\', '  /~*~\\', ' /o~~~o\\', '   |_|'],
-      gift: [' __\\/__', '|__||__|', '|  ||  |', '|__||__|'],
-      snowman: ['   _===_', '   (. .)', '  >( : )<', '  (  :  )', "   '---'"],
-      sleigh: ['  _/_/              __', ' (o  )\\____===-----/__\\____', '  || ||            \\_______/'],
-      star: ['  .', '-=*=-', "  '"],
-      cane: [' .--.', '/ .. \\', '|/  ||', '    ||', '    ||'],
-      bell: ['  _', ' ( )', '/   \\', '\\_o_/']
-    },
-    cast: [
-      ['tree', 120, 760, 'pine', 0.75, 'bob', 30, 0],
-      ['treeS', 1400, 820, 'pine', 0.65, 'bob', 26, -6],
-      ['gift', 330, 900, 'red', 0.68, 'bob', 9, 0],
-      ['gift', 1290, 920, 'gold', 0.59, 'bob', 11, -4],
-      ['snowman', 860, 840, 'snow', 0.65, 'bob', 8, -2],
-      ['cane', 1180, 880, 'red', 0.59, 'bob', 12, -5],
-      ['bell', 560, 120, 'gold', 0.51, 'bob', 6, -1],
-      ['star', 1420, 80, 'gold', 0.75, 'bob', 10, 0],
-      ['sleigh', 0, 230, 'red', 0.59, 'right', 48, -10],
-      ['star', 900, 40, 'gold', 0.68, 'fly', 9, -4]
-    ],
-    fall: { count: 70, glyphs: ['*', '.', '+', 'o', '*'], colors: ['snow'], secs: [12, 24], opacity: [0.3, 0.6], drift: 50 },
-    twinkle: { count: 26, glyphs: ['.', '*', '+'], colors: ['gold', 'snow'], opacity: [0.3, 0.6], top: 0.5 }
-  },
-  spring: {
-    colors: { blossom: ['#F2A7C3', '#B5476F'], leaf: ['#7CC46A', '#3B7D2C'], sun: ['#F2D06B', '#9A7400'], butterfly: ['#C9A0F0', '#6B42A8'], sky: ['#B8D8F0', '#4A7FA8'] },
-    art: {
-      tree: ['     .@*@.  .@@.', '  .@@*@@@@*@@*@@.', ' @*@@@*@@ @@@*@@@', "  '@@*@@\\ /@*@@'", '        \\|/', '         |', '         |'],
-      tulips: ['(v) (v)   (v)', ' |/  \\|   |/', '\\|   |/  \\|'],
-      tulipsS: ['(v)  (v)', ' |/  \\|'],
-      butterfly: ['(\\ /)', ' )8(', '(/ \\)'],
-      bird: ['\\v/'],
-      birdS: ['v'],
-      bee: ['=8>'],
-      sun: ['  \\ | /', '-- (O) --', '  / | \\'],
-      cloud: ['   .--.', ' .(    ).', '(___.____)']
-    },
-    cast: [
-      ['sun', 1350, 60, 'sun', 0.7, 'bob', 12, 0],
-      ['tree', 90, 700, 'blossom', 0.72, 'bob', 24, 0],
-      ['tulips', 620, 880, 'blossom', 0.62, 'bob', 7, -2],
-      ['tulipsS', 1250, 900, 'butterfly', 0.55, 'bob', 8, -5],
-      ['cloud', 0, 110, 'sky', 0.45, 'right', 90, -30],
-      ['butterfly', 0, 420, 'butterfly', 0.6, 'right', 34, 0],
-      ['butterfly', 0, 600, 'blossom', 0.5, 'left', 42, -17],
-      ['bird', 0, 180, 'sky', 0.6, 'left', 28, -6],
-      ['birdS', 80, 210, 'sky', 0.5, 'left', 28, -7],
-      ['bee', 0, 760, 'sun', 0.65, 'right', 20, -11]
-    ],
-    fall: { count: 30, glyphs: ['*', '.', "'", ','], colors: ['blossom'], secs: [16, 30], opacity: [0.3, 0.55], drift: 160 },
-    twinkle: { count: 16, glyphs: ['.', '+'], colors: ['sun', 'leaf'], opacity: [0.25, 0.5], top: 0.7 }
-  },
-  summer: {
-    colors: { sun: ['#F5C451', '#A86F00'], sea: ['#5AB0D8', '#1F6E99'], foam: ['#DDEFF7', '#4A6B7A'], sand: ['#E3C88A', '#8C6B2B'], palm: ['#5FB65A', '#2E7A2A'], red: ['#E86A5B', '#B3261E'], gull: ['#D9D9D4', '#5A5A55'] },
-    art: {
-      sun: ['   \\  |  /', ' .  .---.  .', '-- (     ) --', " '  '---'  '", '   /  |  \\'],
-      palm: [' _\\_\\|/_/_', '/  \\\\|//  \\', '     ||', '      ||', '      ||', '     /||\\'],
-      umbrella: ['    ___', " .-'   '-.", '/_._._._._\\', '     |', '     |'],
-      boat: ['     |\\', '     | \\', '     |__\\', '\\_________/'],
-      gull: ['~v~'],
-      gullS: ['v'],
-      crab: ['\\/(o.o)\\/'],
-      icecream: ['  .-.', ' (   )', '  \\ /', '   V']
-    },
-    cast: [
-      ['sun', 90, 40, 'sun', 0.75, 'bob', 12, 0],
-      ['boat', 0, 520, 'red', 0.6, 'right', 80, -20],
-      ['palm', 1320, 760, 'palm', 0.7, 'bob', 20, 0],
-      ['umbrella', 420, 860, 'red', 0.65, 'bob', 16, -3],
-      ['icecream', 1030, 900, 'foam', 0.55, 'bob', 7, -2],
-      ['crab', 0, 940, 'red', 0.6, 'left', 60, -25],
-      ['gull', 0, 170, 'gull', 0.6, 'left', 30, 0],
-      ['gullS', 60, 210, 'gull', 0.5, 'left', 30, -1],
-      ['gull', 0, 300, 'gull', 0.45, 'right', 40, -18]
-    ],
-    fall: { count: 0, glyphs: ['.'], colors: ['foam'], secs: [10, 20], opacity: [0.3, 0.5], drift: 0 },
-    twinkle: { count: 10, glyphs: ['.', '+'], colors: ['sun'], opacity: [0.2, 0.45], top: 0.45 }
-  },
-  autumn: {
-    colors: { orange: ['#E8893A', '#B4551B'], red: ['#D9534F', '#A3261E'], gold: ['#E3B341', '#8F6400'], brown: ['#A07850', '#6B4A2B'], crow: ['#9A9AA8', '#3E3E48'], wind: ['#8FA8C0', '#45607A'] },
-    art: {
-      tree: ['     .%&%%.  .&%.', '  .%&%%&%%%&%&%%.', ' %&%%%&%% %&%%&%%%', "  '%%&%%\\ /%&%%'", '        \\|/', '         |', '         |'],
-      mushroom: ['  .-^-.', ' /_/_\\_\\', '   | |'],
-      mushroomS: [' .-.', '(___)', '  |'],
-      hedgehog: ['   ,;;;;;,', ' ,;;;;;;;;;o>', "  '-'   '-'"],
-      acorn: [' .-.', '(___)', ' \\_/'],
-      geese: ['    v', '  v', 'v', '  v', '    v'],
-      crow: ['\\(v)/'],
-      cloud: ['   .--.', ' .(    ).', '(___.____)', " ' ' ' '"]
-    },
-    cast: [
-      ['tree', 1180, 690, 'orange', 0.72, 'bob', 26, 0],
-      ['mushroom', 250, 890, 'red', 0.65, 'bob', 9, -2],
-      ['mushroomS', 380, 915, 'gold', 0.55, 'bob', 7, -4],
-      ['acorn', 900, 920, 'brown', 0.6, 'bob', 8, -1],
-      ['hedgehog', 0, 905, 'brown', 0.6, 'right', 70, -12],
-      ['geese', 0, 120, 'crow', 0.6, 'left', 45, 0],
-      ['crow', 0, 300, 'crow', 0.5, 'right', 33, -9],
-      ['cloud', 0, 50, 'wind', 0.45, 'left', 100, -50]
-    ],
-    fall: { count: 45, glyphs: ['*', '&', '%', '@', ','], colors: ['orange', 'red', 'gold', 'brown'], secs: [10, 22], opacity: [0.35, 0.6], drift: 220 },
-    twinkle: { count: 0, glyphs: ['.'], colors: ['gold'], opacity: [0.2, 0.4], top: 0.5 }
-  },
-  winter: {
-    colors: { snow: ['#E6EDF3', '#57606A'], ice: ['#8FC6E8', '#2F6F9E'], pine: ['#4E8F6A', '#245C3D'], wood: ['#A07850', '#6B4A2B'], moon: ['#D8DEE9', '#5A6372'], fox: ['#E07B3A', '#A84F14'] },
-    art: {
-      pine: ['     ^', '    /*\\', '   /*^*\\', '  /^*^*^\\', ' /*^*^*^*\\', '/^*^*^*^*^\\', '    |_|'],
-      pineS: ['    ^', '   /*\\', '  /^*^\\', ' /*^*^*\\', '   |_|'],
-      cabin: ['         ) )', '        ( (', '     ___|_|______', '    /           /\\', '   /___________/  \\', '   | []    []  |  |', '   |     __    |  |', '   |____|__|___|__|'],
-      fox: ['  /\\_/\\', ' ( o.o )___', '  > ^ <    \\~'],
-      moon: ['   .--.', "  /  .-'", ' |  (', "  \\  '-.", "   '--'"],
-      flake: ['\\ | /', '-- * --', '/ | \\']
-    },
-    cast: [
-      ['moon', 1240, 90, 'moon', 0.65, 'bob', 16, 0],
-      ['pine', 60, 740, 'pine', 0.72, 'bob', 30, 0],
-      ['pineS', 230, 820, 'pine', 0.6, 'bob', 26, -7],
-      ['cabin', 1150, 780, 'wood', 0.65, 'bob', 40, -3],
-      ['fox', 0, 900, 'fox', 0.62, 'right', 55, -15],
-      ['flake', 760, 0, 'ice', 0.45, 'down', 40, 0],
-      ['flake', 300, 0, 'snow', 0.35, 'down', 55, -25]
-    ],
-    fall: { count: 90, glyphs: ['*', '.', '+', '.'], colors: ['snow', 'ice'], secs: [10, 22], opacity: [0.3, 0.6], drift: 70 },
-    twinkle: { count: 24, glyphs: ['.', '*', '+'], colors: ['moon', 'ice'], opacity: [0.3, 0.6], top: 0.5 }
-  },
-  newyear: {
-    colors: { gold: ['#E3B341', '#8F6400'], teal: ['#4FD1C5', '#1C7A72'], pink: ['#F178B6', '#A3266A'], red: ['#E5534B', '#B3261E'], silver: ['#C9D1D9', '#57606A'], city: ['#6E7681', '#8C959F'] },
-    art: {
-      clock: ['  .-----.', ' /  12   \\', '|9   |   3|', ' \\   6   /', "  '-----'"],
-      bottle: ['   _', '  [_]', '  | |', ' /   \\', '|     |', '|  *  |', '|_____|'],
-      glasses: ['\\   /  \\   /', ' \\ /    \\ /', '  |  **  |', ' _|_    _|_'],
-      hat: ['  *', ' /\\', '/  \\', '----'],
-      star: ['  .', '-=*=-', "  '"]
-    },
-    cast: [
-      ['clock', 700, 40, 'silver', 0.6, 'bob', 12, 0],
-      ['bottle', 160, 780, 'gold', 0.7, 'bob', 9, -2],
-      ['glasses', 1280, 840, 'gold', 0.65, 'bob', 7, -4],
-      ['hat', 470, 870, 'pink', 0.6, 'bob', 8, -1],
-      ['star', 1400, 60, 'gold', 0.7, 'fly', 10, -3]
-    ],
-    fall: { count: 50, glyphs: ['*', '.', '+', ',', 'o'], colors: ['gold', 'teal', 'pink', 'red', 'silver'], secs: [12, 24], opacity: [0.3, 0.55], drift: 90 },
-    twinkle: { count: 20, glyphs: ['.', '*', '+'], colors: ['silver', 'gold'], opacity: [0.25, 0.5], top: 0.5 }
-  }
-}
-
-// The greeting's mark follows the backdrop: each scene has its own line icon
-// (drawn like the Spark, round strokes on a 100 box) in its own colour,
-// [dark, light]. With the backdrop off the Spark stays.
+// The Spark (round strokes on a 100 box): the greeting's mark of last resort,
+// when neither the user's pet nor Hermes' own mark can be shown.
 const claudeLandingRays = (count, inner, outer, start = 0) => Array.from({ length: count }, (_, i) => {
   const a = start + i * Math.PI * 2 / count
   return `M${(50 + Math.sin(a) * inner).toFixed(1)} ${(50 - Math.cos(a) * inner).toFixed(1)}L${(50 + Math.sin(a) * outer).toFixed(1)} ${(50 - Math.cos(a) * outer).toFixed(1)}`
 }).join('')
-const claudeLandingPetals = () => Array.from({ length: 5 }, (_, i) => {
-  const a = i * Math.PI * 2 / 5, cx = 50 + Math.sin(a) * 22, cy = 50 - Math.cos(a) * 22
-  return `M${(cx + 12).toFixed(1)} ${cy.toFixed(1)}A12 12 0 1 0 ${(cx - 12).toFixed(1)} ${cy.toFixed(1)}A12 12 0 1 0 ${(cx + 12).toFixed(1)} ${cy.toFixed(1)}`
-}).join('')
-const claudeSnowflake = () => claudeLandingRays(6, 0, 42) + Array.from({ length: 6 }, (_, i) => {
-  const a = i * Math.PI / 3, bx = 50 + Math.sin(a) * 26, by = 50 - Math.cos(a) * 26
-  return [-0.7, 0.7].map(turn => `M${bx.toFixed(1)} ${by.toFixed(1)}L${(bx + Math.sin(a + turn) * 12).toFixed(1)} ${(by - Math.cos(a + turn) * 12).toFixed(1)}`).join('')
-}).join('')
 const CLAUDE_LANDING_ICONS = {
-  spark: { d: Array.from({ length: 12 }, (_, i) => claudeLandingRays(1, 0, i % 2 ? 30 : 42, i * Math.PI / 6)).join(''), stroke: 9 },
-  water: { d: 'M50 12C50 12 22 46 22 64A28 28 0 0 0 78 64C78 46 50 12 50 12ZM36 64A14 14 0 0 0 46 77', color: ['#66A7E7', '#1F5FAD'], stroke: 7 },
-  spring: { d: claudeLandingPetals() + 'M57 50A7 7 0 1 0 43 50A7 7 0 1 0 57 50', color: ['#F2A7C3', '#B5476F'], stroke: 6 },
-  summer: { d: 'M66 50A16 16 0 1 0 34 50A16 16 0 1 0 66 50' + claudeLandingRays(8, 28, 42), color: ['#F5C451', '#A86F00'], stroke: 7 },
-  autumn: { d: 'M18 82C18 42 44 18 84 16C84 56 58 82 18 82ZM18 82L62 38', color: ['#E8893A', '#B4551B'], stroke: 7 },
-  winter: { d: claudeSnowflake(), color: ['#8FC6E8', '#2F6F9E'], stroke: 6 },
-  halloween: { d: 'M50 30C24 30 14 46 14 60C14 76 30 86 50 86C70 86 86 76 86 60C86 46 76 30 50 30ZM50 30C40 46 40 72 50 86M50 30C60 46 60 72 50 86M50 30C50 22 54 15 61 13', color: ['#E8853D', '#B4551B'], stroke: 6 },
-  christmas: { d: 'M50 12L30 40H42L24 64H40L20 86H80L60 64H76L58 40H70ZM50 86V94', color: ['#57AB5A', '#2D6A30'], stroke: 6 },
-  newyear: { d: claudeLandingRays(8, 12, 34) + claudeLandingRays(8, 44, 44.5, Math.PI / 8), color: ['#E3B341', '#8F6400'], stroke: 7 }
+  spark: { d: Array.from({ length: 12 }, (_, i) => claudeLandingRays(1, 0, i % 2 ? 30 : 42, i * Math.PI / 6)).join(''), stroke: 9 }
+}
+
+// The greeting's mark: the user's pet, its idle frame cropped by the gateway
+// (pet.thumb, as Hermes' own pet gallery gets it), while one is set; else none
+// and Hermes' mark shows. Asked again when the pet, the profile or the gateway
+// changes and when the window comes back; the frame only for a new pet.
+const LANDING_PET_TIMEOUT_MS = 15000
+function landingAvatarSource() {
+  let current = null, asked = 0, disposed = false
+  const listeners = new Set()
+  const ask = (method, params) => typeof host?.request !== 'function' ? Promise.resolve(null)
+    : Promise.race([host.request(method, params), new Promise(done => setTimeout(() => done(null), LANDING_PET_TIMEOUT_MS))]).catch(() => null)
+  const refresh = async () => {
+    const turn = ++asked
+    const meta = await ask('pet.info.meta', { profile: activeProfile() })
+    let next = null
+    if (meta?.enabled && meta.slug) {
+      const key = `pet:${meta.slug}`
+      if (current?.key === key) next = current
+      else {
+        const thumb = await ask('pet.thumb', { slug: meta.slug, url: '' })
+        if (thumb?.ok && thumb.dataUri) next = { key, src: thumb.dataUri }
+      }
+    }
+    if (disposed || turn !== asked || next === current) return
+    current = next
+    listeners.forEach(listener => { try { listener() } catch {} })
+  }
+  const onFocus = () => { refresh() }
+  const offs = [
+    host?.onEvent?.('pet.changed', onFocus),
+    host?.state?.profile?.subscribe?.(onFocus),
+    host?.state?.gateway?.subscribe?.(value => { if (String(value || '') === 'open') refresh() })
+  ].filter(off => typeof off === 'function')
+  window.addEventListener('focus', onFocus)
+  refresh()
+  return {
+    get: () => current,
+    subscribe: listener => { listeners.add(listener); return () => listeners.delete(listener) },
+    dispose: () => { disposed = true; offs.forEach(off => off()); window.removeEventListener('focus', onFocus); listeners.clear() }
+  }
 }
 
 // Smooth 3D value noise (0..1) on an integer lattice; cheap and seamless.
@@ -16036,20 +19209,19 @@ function claudeAsciiWave(x, y, t) {
   return 0.6 * n(px, py, t * 0.22) + 0.4 * n(px * 2.3 + 5.2, py * 2.3 - 7.4, t * 0.38)
 }
 
-function installClaudeAsciiBackdrop({ document: doc = globalThis.document, window: win = globalThis.window } = {}) {
+function installClaudeAsciiBackdrop({ document: doc = globalThis.document, window: win = globalThis.window, avatar: given } = {}) {
   if (!doc?.body || !win) return () => {}
   let canvas = null, ctx = null, host = null, cols = 0, rows = 0, glyphs = null, prior = null, field = null, frame = 0, last = 0, disposed = false
   // Water height, now and one step ago (wave equation, leapfrog).
   let water = null, waterPrev = null, active_ = false, nextDrop = 0, stepped = 0
-  // A scene's moving glyphs, placed once per scene.
-  let cast = null, castKey = ''
+  let nextFrameTimer = 0
   const reduced = win.matchMedia?.('(prefers-reduced-motion: reduce)')
   // A still backdrop draws once, so a host that changes size with the window
   // left alone (the sidebar's sash, a collapse) kept a stretched bitmap. A
   // moving one redraws anyway and always has a frame queued.
-  const sizer = win.ResizeObserver ? new win.ResizeObserver(() => { if (canvas && !frame && !disposed) frame = win.requestAnimationFrame(draw) }) : null
+  const sizer = win.ResizeObserver ? new win.ResizeObserver(() => { if (canvas && !disposed) queueDraw() }) : null
   const pick = () => CLAUDE_ASCII_GLYPHS.charCodeAt(Math.floor(Math.random() * CLAUDE_ASCII_GLYPHS.length))
-  const scene = () => (Object.hasOwn(CLAUDE_ASCII_SCENES, doc.documentElement.dataset.claudeAsciiScene ?? '') ? doc.documentElement.dataset.claudeAsciiScene : 'water')
+  const glyphTexts = Array.from({ length: 128 }, (_, code) => String.fromCharCode(code))
   const zone = () => doc.querySelector("[data-tree-group='grp-main']:has([data-slot='thread'])")
   // A session that is still loading (Hermes' centred spinner) has no messages
   // yet either, but it is not a new conversation: no greeting flashes there.
@@ -16057,10 +19229,10 @@ function installClaudeAsciiBackdrop({ document: doc = globalThis.document, windo
   const on = () => doc.documentElement.dataset.claudeChatLook === 'true'
   const drawing = () => doc.documentElement.dataset.claudeAsciiGlyphs === 'on' && doc.visibilityState !== 'hidden'
   let landing = null
-  // Claude's greeting row: its Spark and a greeting, drawn afresh for every
-  // new conversation (claudeLandingGreeting). The spark is the skin's own
-  // twelve-ray asterisk, not Claude's drawing; with a backdrop on, the scene's
-  // icon takes its place (CLAUDE_LANDING_ICONS).
+  // Claude's greeting row: a mark and a greeting, drawn afresh for every new
+  // conversation (claudeLandingGreeting). The mark is the user's pet or Hermes'
+  // own (markLanding); the source is the skin's own unless one is given.
+  const avatar = given !== undefined ? given : typeof landingAvatarSource === 'function' ? landingAvatarSource() : null
   const greet = typeof claudeLandingGreeting === 'function' ? claudeLandingGreeting : () => 'What’s up next?'
   const makeLanding = () => {
     const header = doc.createElement('header')
@@ -16070,31 +19242,65 @@ function installClaudeAsciiBackdrop({ document: doc = globalThis.document, windo
     header.append(title)
     return header
   }
-  // A new mark is a new element, so the mount pulse plays again for it.
-  const markLanding = () => {
-    const key = doc.documentElement.dataset.claudeAsciiGlyphs === 'on' ? scene() : 'spark'
-    const dark = doc.documentElement.dataset.hermesMode !== 'light'
-    const icon = CLAUDE_LANDING_ICONS[key] || CLAUDE_LANDING_ICONS.spark
-    const stamp = key + (icon.color ? (dark ? ':dark' : ':light') : '')
-    const current = landing.querySelector('[data-claude-landing-spark]')
-    if (current?.dataset.claudeLandingIcon === stamp) return
-    const ns = 'http://www.w3.org/2000/svg'
+  // A new mark is a new element, so the mount pulse plays again for it: the
+  // user's pet while one is set, else Hermes' own mark (its app tile, from the
+  // app's own files) in the mode's colours, and the Spark if a picture fails.
+  const sparkMark = stamp => {
+    const ns = 'http://www.w3.org/2000/svg', icon = CLAUDE_LANDING_ICONS.spark
     const svg = doc.createElementNS(ns, 'svg')
     svg.setAttribute('viewBox', '0 0 100 100')
     svg.setAttribute('aria-hidden', 'true')
     svg.setAttribute('data-claude-landing-spark', '')
     svg.dataset.claudeLandingIcon = stamp
-    if (icon.color) svg.style.stroke = icon.color[dark ? 0 : 1]
     svg.style.strokeWidth = String(icon.stroke)
     const path = doc.createElementNS(ns, 'path')
     path.setAttribute('d', icon.d)
     svg.append(path)
-    if (current) current.replaceWith(svg)
-    else landing.prepend(svg)
+    return svg
+  }
+  const brandMark = dark => { try { return new URL(dark ? 'nous-girl-dark.png' : 'nous-girl.png', doc.baseURI).href } catch { return '' } }
+  const markLanding = () => {
+    const pet = avatar?.get?.() || null, dark = doc.documentElement.dataset.hermesMode !== 'light'
+    const stamp = pet ? pet.key : `hermes:${dark ? 'dark' : 'light'}`
+    const current = landing.querySelector('[data-claude-landing-spark]')
+    if (current?.dataset.claudeLandingIcon === stamp) return
+    const src = pet ? pet.src : brandMark(dark)
+    let mark = null
+    if (!src) mark = sparkMark(stamp)
+    else {
+      mark = doc.createElement('img')
+      mark.alt = ''
+      mark.draggable = false
+      mark.setAttribute('aria-hidden', 'true')
+      mark.setAttribute('data-claude-landing-spark', '')
+      mark.dataset.claudeLandingIcon = stamp
+      if (pet) mark.setAttribute('data-claude-landing-pet', '')
+      const picture = mark
+      picture.addEventListener('error', () => { if (picture.isConnected) picture.replaceWith(sparkMark(stamp)) }, { once: true })
+      picture.src = src
+    }
+    if (current) current.replaceWith(mark)
+    else landing.prepend(mark)
+  }
+  const queueDraw = () => {
+    if (!frame && !nextFrameTimer) frame = win.requestAnimationFrame(draw)
+  }
+  const queueNextFrame = () => {
+    const millisecondsUntilFrameIsDue = last + CLAUDE_ASCII_FRAME_MS - win.performance.now()
+    const timerDelay = millisecondsUntilFrameIsDue - CLAUDE_ASCII_FRAME_WAKE_MARGIN_MS
+    if (timerDelay <= 0) {
+      frame = win.requestAnimationFrame(draw)
+      return
+    }
+    nextFrameTimer = win.setTimeout(() => {
+      nextFrameTimer = 0
+      if (!disposed && canvas) frame = win.requestAnimationFrame(draw)
+    }, timerDelay)
   }
   const stopCanvas = () => {
     if (frame) win.cancelAnimationFrame(frame)
-    frame = 0
+    if (nextFrameTimer) win.clearTimeout(nextFrameTimer)
+    frame = nextFrameTimer = 0
     canvas?.remove()
     canvas = ctx = null
   }
@@ -16151,266 +19357,24 @@ function installClaudeAsciiBackdrop({ document: doc = globalThis.document, windo
     const swap = water; water = waterPrev; waterPrev = swap
     if (energy < 0.02 * cols) active_ = false
   }
-  const font = px => px + 'px ui-monospace, SFMono-Regular, Consolas, monospace'
   const draw = now => {
     frame = 0
     if (disposed || !canvas) return
     const still = Boolean(reduced?.matches)
     // Drawn at 20 fps, a third less work than 30; the water still steps 30
     // times a second (by the clock), so ripples spread and fade as before.
-    if (!still && now - last < 50) { frame = win.requestAnimationFrame(draw); return }
+    if (!still && now - last < CLAUDE_ASCII_FRAME_MS) { frame = win.requestAnimationFrame(draw); return }
     last = now
     resize()
     const dark = doc.documentElement.dataset.hermesMode !== 'light'
     const t = now / 1000
     ctx.clearRect(0, 0, cols * CLAUDE_ASCII_CELL.w, rows * CLAUDE_ASCII_CELL.h)
-    ctx.font = font(CLAUDE_ASCII_CELL.font)
+    ctx.font = CLAUDE_ASCII_CELL.font + 'px ui-monospace, SFMono-Regular, Consolas, monospace'
     ctx.textBaseline = 'top'
-    const name = scene()
-    if (name === 'water') drawWater(now, t, dark, still)
-    else {
-      // A scene's figures take their cells first, so its ground leaves them clear.
-      const figures = layoutScene(name, t, dark, still)
-      const ground = { halloween: drawFog, christmas: drawSnow, spring: drawMeadow, summer: drawSea, autumn: drawLeaves, winter: drawFrost, newyear: drawFireworks }[name]
-      ground(t, dark, still, figures.mask)
-      drawFigures(figures.cells)
-    }
+    drawWater(now, t, dark, still)
     // A still frame is drawn once: the water never steps here, so asking for
     // another while a ripple is pending would redraw the same picture forever.
-    if (!still) frame = win.requestAnimationFrame(draw)
-  }
-  // Shared by the scenes' grounds: one glyph in a scene colour at an alpha.
-  const cell = (x, y, glyph, color, alpha) => {
-    ctx.globalAlpha = alpha
-    ctx.fillStyle = color
-    ctx.fillText(glyph, x, y)
-  }
-  // Halloween's ground: fog banks drifting left (denser low down), shaded
-  // with a soft glyph ramp, a pale light from the moon's corner and the big
-  // pumpkin's flickering glow lighting the fog around it.
-  const drawFog = (t, dark, still, mask) => {
-    const sc = CLAUDE_ASCII_SCENES.halloween, tone = c => sc.colors[c][dark ? 0 : 1]
-    const cw = CLAUDE_ASCII_CELL.w, ch = CLAUDE_ASCII_CELL.h, w = cols * cw, h = rows * ch, time = still ? 0 : t
-    const kx = w / 1600, ky = h / 1000, ramp = '.,:;~='
-    const mx = 1390 * kx, my = 130 * ky, gx = 205 * kx, gy = 880 * ky, reach = 210 * Math.min(kx, ky) + 60
-    const flicker = 0.7 + 0.3 * claudeAsciiNoise(time * 2.5, 0.5, 0.5)
-    const fog = tone('fog'), moon = tone('moon'), glow = tone('pumpkin')
-    // The fog is smooth, so it is sampled every second cell and blended.
-    const gc = Math.ceil(cols / 2) + 1, gr = Math.ceil(rows / 2) + 1
-    if (!field || field.length !== gc * gr * 3) field = new Float32Array(gc * gr * 3)
-    for (let r = 0; r < gr; r++) for (let c = 0; c < gc; c++) {
-      const fx = c * 2 * cw, fy = r * 2 * ch
-      field[(r * gc + c) * 3] = claudeAsciiNoise(fx * 0.0035 - time * 0.05, fy * 0.011 + time * 0.01, time * 0.04)
-    }
-    for (let row = 0; row < rows; row++) {
-      const y = row * ch, r = row / 2, r0 = Math.floor(r), v = r - r0
-      for (let col = 0; col < cols; col++) {
-        const i = row * cols + col
-        if (mask[i]) continue
-        const x = col * cw, c = col / 2, c0 = Math.floor(c), u = c - c0, k = (r0 * gc + c0) * 3
-        const n = (field[k] * (1 - u) + field[k + 3] * u) * (1 - v) + (field[k + gc * 3] * (1 - u) + field[k + gc * 3 + 3] * u) * v
-        const f = Math.max(0, Math.min(1, (n - 0.42) / 0.3)) ** 1.5 * (0.3 + 0.7 * y / h) * 0.24
-        const m = Math.max(0, 1 - Math.hypot((x - mx) / (0.5 * w), (y - my) / (0.6 * h))) ** 2 * 0.12
-        const g = Math.max(0, 1 - Math.hypot(x - gx, y - gy) / reach) ** 2 * flicker * 0.45
-        const level = f + m + g
-        if (level < 0.03) continue
-        cell(x, y, ramp[Math.min(ramp.length - 1, Math.floor(level / 0.45 * ramp.length))], g > f && g > m ? glow : m > f ? moon : fog, Math.min(0.55, 0.04 + level))
-      }
-    }
-    ctx.globalAlpha = 1
-  }
-  // Christmas' ground: a garland swagging three times across the top (its
-  // wire leans with the swag, its bulbs chase red, green and gold), a sparse
-  // twinkling sky, and snowdrifts along the bottom with a glint now and then.
-  const drawSnow = (t, dark, still, mask) => {
-    const sc = CLAUDE_ASCII_SCENES.christmas, tone = c => sc.colors[c][dark ? 0 : 1]
-    const cw = CLAUDE_ASCII_CELL.w, ch = CLAUDE_ASCII_CELL.h, time = still ? 0 : t
-    const snow = tone('snow'), pine = tone('pine'), bulbs = [tone('red'), tone('pine'), tone('gold')]
-    const hash = claudeAsciiHash
-    // The drift's top row in every column: two slow swells and some noise.
-    const top = col => Math.round(rows * (0.85 + 0.035 * Math.sin(col * 0.045 + 1.3) + 0.025 * Math.sin(col * 0.11)) + (claudeAsciiNoise(col * 0.08, 3.1, 0.7) - 0.5) * 3)
-    const wire = col => { const s = col / cols * 3, f = s - Math.floor(s); return Math.round(rows * (0.03 + 0.08 * 4 * f * (1 - f))) }
-    const chase = Math.floor(time * 2)
-    for (let col = 0; col < cols; col++) {
-      const x = col * cw, ground = top(col), line = wire(col), next = wire(col + 1)
-      for (let row = 0; row < rows; row++) {
-        const i = row * cols + col
-        if (mask[i]) continue
-        const y = row * ch
-        if (row === line) {
-          cell(x, y, next > line ? '\\' : next < line ? '/' : '_', pine, 0.4)
-        } else if (row === line + 1 && col % 6 === 3) {
-          const bulb = Math.floor(col / 6)
-          cell(x, y, 'o', bulbs[bulb % 3], (bulb + chase) % 3 ? 0.8 : 0.2)
-        } else if (row >= ground) {
-          const depth = (row - ground) / Math.max(1, rows - ground), hh = hash(col, row, 11)
-          const glint = !still && hash(col, row, 23) > 0.994 && Math.sin(time * 3 + hh * 40) > 0.6
-          const glyph = glint ? '*' : row === ground ? (hh > 0.5 ? '.' : '-') : hh > 0.7 ? '*' : hh > 0.35 ? ':' : '.'
-          cell(x, y, glyph, snow, glint ? 0.7 : 0.14 + 0.18 * (1 - depth) + 0.06 * hh)
-        } else {
-          const hh = hash(col, row, 7)
-          if (hh < 0.986) continue
-          cell(x, y, hh > 0.996 ? '*' : '.', snow, 0.08 + 0.3 * (0.5 + 0.5 * Math.sin(time * (1 + hh * 3) + hh * 50)))
-        }
-      }
-    }
-    ctx.globalAlpha = 1
-  }
-  // Spring's ground: a meadow along the bottom whose blades lean with a
-  // breeze rolling across it (the tips most), flowers dotted through it.
-  const drawMeadow = (t, dark, still, mask) => {
-    const sc = CLAUDE_ASCII_SCENES.spring, tone = c => sc.colors[c][dark ? 0 : 1]
-    const cw = CLAUDE_ASCII_CELL.w, ch = CLAUDE_ASCII_CELL.h, time = still ? 0 : t, hash = claudeAsciiHash
-    const leaf = tone('leaf'), flowers = [tone('blossom'), tone('sun'), tone('butterfly')]
-    const top = col => Math.round(rows * (0.84 + 0.03 * Math.sin(col * 0.05 + 0.4) + 0.02 * Math.sin(col * 0.13)) + (claudeAsciiNoise(col * 0.09, 1.7, 0.3) - 0.5) * 3)
-    for (let col = 0; col < cols; col++) {
-      const x = col * cw, ground = top(col)
-      const lean = claudeAsciiNoise(col * 0.04 - time * 0.35, 0.5, time * 0.05) - 0.5
-      for (let row = Math.max(0, ground); row < rows; row++) {
-        const i = row * cols + col
-        if (mask[i]) continue
-        const y = row * ch, hh = hash(col, row, 5), depth = (row - ground) / Math.max(1, rows - ground)
-        if (row <= ground + 1 && hh > 0.95) { cell(x, y, hh > 0.98 ? '@' : '*', flowers[Math.floor(hh * 1000) % 3], 0.55); continue }
-        const sway = lean * (1 - depth) * 2 + (hh - 0.5) * 0.3
-        const glyph = row === ground ? (sway > 0.12 ? '/' : sway < -0.12 ? '\\' : hh > 0.5 ? "'" : ',') : sway > 0.18 ? '/' : sway < -0.18 ? '\\' : hh > 0.6 ? '|' : hh > 0.3 ? ';' : ','
-        cell(x, y, glyph, leaf, 0.16 + 0.22 * (1 - depth) + 0.06 * hh)
-      }
-    }
-    ctx.globalAlpha = 1
-  }
-  // Summer's ground: the sea from the horizon to the beach, its swell rolling
-  // in as bands of glyphs, a glittering path under the sun, the wash moving
-  // up and down the sand.
-  const drawSea = (t, dark, still, mask) => {
-    const sc = CLAUDE_ASCII_SCENES.summer, tone = c => sc.colors[c][dark ? 0 : 1]
-    const cw = CLAUDE_ASCII_CELL.w, ch = CLAUDE_ASCII_CELL.h, time = still ? 0 : t, hash = claudeAsciiHash
-    const sea = tone('sea'), foam = tone('foam'), sand = tone('sand'), sun = tone('sun')
-    const horizon = Math.round(rows * 0.58), sunCol = Math.round(cols * 0.1)
-    for (let col = 0; col < cols; col++) {
-      const x = col * cw, edge = Math.round(rows * (0.84 + 0.015 * Math.sin(col * 0.06 + time * 0.6) + 0.01 * Math.sin(col * 0.17)))
-      for (let row = horizon; row < rows; row++) {
-        const i = row * cols + col
-        if (mask[i]) continue
-        const y = row * ch, hh = hash(col, row, 13)
-        if (row > edge) cell(x, y, hh > 0.8 ? ':' : '.', sand, 0.12 + 0.12 * hh)
-        else if (row === edge) cell(x, y, hh > 0.5 ? '~' : '-', foam, 0.45)
-        else if (row === horizon) cell(x, y, '-', sea, 0.3)
-        else {
-          const depth = (row - horizon) / Math.max(1, edge - horizon)
-          if (Math.abs(col - sunCol) < 2 + depth * 9 && hash(col, row, 29) > 0.55 && (still || Math.sin(time * 4 + hash(col, row, 31) * 30) > 0.2)) {
-            cell(x, y, hh > 0.5 ? '*' : '+', sun, 0.55)
-            continue
-          }
-          const swell = Math.sin(col * 0.18 * (1.3 - depth) - row * 0.9 + time * 1.2) + (claudeAsciiNoise(col * 0.07, row * 0.3, time * 0.3) - 0.5) * 1.2
-          if (swell < -0.4) continue
-          cell(x, y, swell > 0.8 ? '~' : swell > 0.2 ? '-' : '.', sea, 0.08 + 0.22 * depth + (swell > 0.8 ? 0.08 : 0))
-        }
-      }
-    }
-    ctx.globalAlpha = 1
-  }
-  // Autumn's ground: fallen leaves heaped along the bottom in the season's
-  // colours, and gusts of wind streaking across the sky.
-  const drawLeaves = (t, dark, still, mask) => {
-    const sc = CLAUDE_ASCII_SCENES.autumn, tone = c => sc.colors[c][dark ? 0 : 1]
-    const cw = CLAUDE_ASCII_CELL.w, ch = CLAUDE_ASCII_CELL.h, time = still ? 0 : t, hash = claudeAsciiHash
-    const leaves = [tone('orange'), tone('red'), tone('gold'), tone('brown')], wind = tone('wind'), litter = '%&*,.'
-    const top = col => Math.round(rows * (0.87 + 0.03 * Math.sin(col * 0.04 + 2.1) + 0.015 * Math.sin(col * 0.15)) + (claudeAsciiNoise(col * 0.1, 4.2, 0.9) - 0.5) * 3)
-    for (let col = 0; col < cols; col++) {
-      const x = col * cw, ground = top(col)
-      for (let row = 0; row < rows; row++) {
-        const i = row * cols + col
-        if (mask[i]) continue
-        const y = row * ch
-        if (row >= ground) {
-          const hh = hash(col, row, 17), depth = (row - ground) / Math.max(1, rows - ground)
-          cell(x, y, litter[Math.floor(hh * litter.length)], leaves[Math.floor(hash(col, row, 19) * 4)], 0.12 + 0.16 * (1 - depth) + 0.05 * hh)
-        } else {
-          const gust = claudeAsciiNoise(x * 0.004 - time * 0.5, y * 0.025, time * 0.08)
-          if (gust < 0.74) continue
-          cell(x, y, gust > 0.8 ? '~' : '-', wind, (gust - 0.74) * 1.6)
-        }
-      }
-    }
-    ctx.globalAlpha = 1
-  }
-  // Winter's ground: snowdrifts along the bottom with a glint now and then,
-  // icicles hanging from the top edge, and frost creeping in from the corners.
-  const drawFrost = (t, dark, still, mask) => {
-    const sc = CLAUDE_ASCII_SCENES.winter, tone = c => sc.colors[c][dark ? 0 : 1]
-    const cw = CLAUDE_ASCII_CELL.w, ch = CLAUDE_ASCII_CELL.h, time = still ? 0 : t, hash = claudeAsciiHash
-    const snow = tone('snow'), ice = tone('ice')
-    const top = col => Math.round(rows * (0.86 + 0.03 * Math.sin(col * 0.05 + 0.6) + 0.02 * Math.sin(col * 0.12)) + (claudeAsciiNoise(col * 0.08, 5.3, 0.2) - 0.5) * 3)
-    const icicle = col => { const hh = hash(col, 0, 41); return hh > 0.86 ? 1 + Math.floor((hh - 0.86) / 0.14 * 3) : 0 }
-    for (let col = 0; col < cols; col++) {
-      const x = col * cw, ground = top(col), length = icicle(col)
-      for (let row = 0; row < rows; row++) {
-        const i = row * cols + col
-        if (mask[i]) continue
-        const y = row * ch
-        if (row < length) {
-          cell(x, y, row === length - 1 ? 'V' : '|', ice, row === length - 1 ? 0.35 : 0.22)
-        } else if (row >= ground) {
-          const depth = (row - ground) / Math.max(1, rows - ground), hh = hash(col, row, 11)
-          const glint = !still && hash(col, row, 23) > 0.994 && Math.sin(time * 3 + hh * 40) > 0.6
-          const glyph = glint ? '*' : row === ground ? (hh > 0.5 ? '.' : '-') : hh > 0.7 ? '*' : hh > 0.35 ? ':' : '.'
-          cell(x, y, glyph, snow, glint ? 0.7 : 0.14 + 0.18 * (1 - depth) + 0.06 * hh)
-        } else {
-          // Frost: thickest in the corners, feathered by noise.
-          const reach = Math.hypot(Math.min(col, cols - 1 - col) / cols * 1.6, Math.min(row, rows - 1 - row) / rows)
-          if (reach > 0.13) continue
-          const n = claudeAsciiNoise(col * 0.35, row * 0.5, 1.3), level = (0.13 - reach) / 0.13 + (n - 0.5) * 0.8
-          if (level < 0.45) continue
-          cell(x, y, level > 0.9 ? '*' : level > 0.7 ? '+' : '.', ice, Math.min(0.35, 0.05 + level * 0.22))
-        }
-      }
-    }
-    ctx.globalAlpha = 1
-  }
-  // New Year's ground: a skyline along the bottom with windows lighting up
-  // and going dark, and fireworks: each rises on a trail from the roofs,
-  // bursts into a ring of sparks that spreads, sags and fades, then waits for
-  // its next launch.
-  const drawFireworks = (t, dark, still, mask) => {
-    const sc = CLAUDE_ASCII_SCENES.newyear, tone = c => sc.colors[c][dark ? 0 : 1]
-    const cw = CLAUDE_ASCII_CELL.w, ch = CLAUDE_ASCII_CELL.h, time = still ? 0 : t, hash = claudeAsciiHash
-    const city = tone('city'), gold = tone('gold'), sparks = [tone('gold'), tone('teal'), tone('pink'), tone('red'), tone('silver')]
-    const roof = col => { const block = Math.floor(col / 7); return Math.round(rows * (0.8 + 0.12 * hash(block, 1, 51))) }
-    for (let col = 0; col < cols; col++) {
-      const x = col * cw, top = roof(col)
-      for (let row = top; row < rows; row++) {
-        const i = row * cols + col
-        if (mask[i]) continue
-        const y = row * ch, edge = row === top || roof(col - 1) > row || roof(col + 1) > row
-        if (edge) { cell(x, y, row === top ? '_' : '|', city, 0.35); continue }
-        const lit = col % 2 === 0 && row % 2 === 0 && hash(col, row, 53) > 0.55 && (still || Math.sin(time * 0.3 + hash(col, row, 57) * 60) > -0.3)
-        if (lit) cell(x, y, '.', gold, 0.6)
-      }
-    }
-    const put = (col, row, glyph, color, alpha) => {
-      col = Math.round(col); row = Math.round(row)
-      if (col < 0 || col >= cols || row < 0 || row >= rows || mask[row * cols + col]) return
-      cell(col * cw, row * ch, glyph, color, alpha)
-    }
-    for (let k = 0; k < 6; k++) {
-      const secs = 4 + 3 * hash(k, 2, 61), offset = hash(k, 3, 61) * secs, round = Math.floor((time + offset) / secs)
-      const p = still ? 0.55 : ((time + offset) / secs) % 1
-      const bx = cols * (0.1 + 0.8 * hash(k, round, 63)), by = rows * (0.12 + 0.3 * hash(k, round, 67))
-      const color = sparks[Math.floor(hash(k, round, 71) * sparks.length)], base = rows * 0.82
-      if (p < 0.3) {
-        const head = base - (base - by) * p / 0.3
-        for (let r = 0; r < 4; r++) put(bx, head + r, r ? '.' : '|', color, 0.6 - r * 0.13)
-      } else {
-        const q = (p - 0.3) / 0.7, radius = 3 + q * (6 + 5 * hash(k, round, 73)), fade = (1 - q) ** 1.4
-        const count = 14
-        for (let a = 0; a < count; a++) {
-          const angle = a / count * Math.PI * 2
-          put(bx + Math.cos(angle) * radius * 2, by + Math.sin(angle) * radius + q * q * 4, q < 0.5 ? '*' : q < 0.8 ? '+' : '.', color, 0.75 * fade)
-          if (q < 0.6) put(bx + Math.cos(angle) * radius, by + Math.sin(angle) * radius * 0.5 + q * q * 2, '.', color, 0.4 * fade)
-        }
-      }
-    }
-    ctx.globalAlpha = 1
+    if (!still) queueNextFrame()
   }
   const drawWater = (now, t, dark, still) => {
     const ink = dark ? '200,198,190' : '40,40,38'
@@ -16463,97 +19427,16 @@ function installClaudeAsciiBackdrop({ document: doc = globalThis.document, windo
         const flow = Math.abs(wave - prior[i])
         prior[i] = wave
         if (!still && Math.random() < 0.0006 + flow * 2 + ring * 0.06) glyphs[i] = pick()
+        if (alpha < 0.035 && ring < 0.02) continue
         dx += sample(col, row, 1)
         dy += sample(col, row, 2)
-        if (alpha < 0.035 && ring < 0.02) continue
         // The colour only flips between ink and blue; the alpha rides on
         // globalAlpha, so no rgba() string is built and parsed per glyph.
         const lit = ring > 0.22
         if (lit !== tint) { ctx.fillStyle = 'rgb(' + (lit ? blue : ink) + ')'; tint = lit }
         ctx.globalAlpha = lit ? Math.min(0.9, alpha + 0.85 * ring) : Math.min(0.6, alpha + 0.6 * ring)
-        ctx.fillText(String.fromCharCode(glyphs[i]), x + dx, y + dy)
+        ctx.fillText(glyphTexts[glyphs[i]], x + dx, y + dy)
       }
-    }
-    ctx.globalAlpha = 1
-  }
-  // A scene's falling glyphs and twinkles, placed once per scene with a fixed
-  // seed, so a scene is the same picture every time it opens.
-  const buildCast = name => {
-    const sc = CLAUDE_ASCII_SCENES[name]
-    let seed = name.length * 7919
-    const rnd = () => (seed = (Math.imul(seed, 1103515245) + 12345) >>> 0) / 4294967296
-    const between = ([a, b]) => a + (b - a) * rnd()
-    const choose = list => list[Math.floor(rnd() * list.length)]
-    const actors = sc.cast.map(([art, x, y, color, opacity, motion, secs, start]) => ({ lines: sc.art[art], x, y, color, opacity, motion, secs, start }))
-    const fall = Array.from({ length: sc.fall.count }, () => {
-      const secs = between(sc.fall.secs)
-      return { glyph: choose(sc.fall.glyphs), color: choose(sc.fall.colors), opacity: between(sc.fall.opacity), x: rnd() * 1600, drift: (rnd() - 0.5) * 2 * sc.fall.drift, secs, start: -rnd() * secs }
-    })
-    const twinkle = Array.from({ length: sc.twinkle.count }, () => ({ glyph: choose(sc.twinkle.glyphs), color: choose(sc.twinkle.colors), opacity: between(sc.twinkle.opacity), x: rnd() * 1600, y: rnd() * 1000 * sc.twinkle.top, secs: 3 + rnd() * 5, start: rnd() * 8 }))
-    cast = { actors, fall, twinkle }
-    castKey = name
-  }
-  // A scene's figures as glyphs in the water's own cells: each character of a
-  // figure takes a cell (the mask keeps the water out of it), so the figures
-  // move cell by cell like the rest of the grid.
-  const layoutScene = (name, t, dark, still) => {
-    if (!cast || castKey !== name) buildCast(name)
-    const sc = CLAUDE_ASCII_SCENES[name], W = 1600, H = 1000, cw = CLAUDE_ASCII_CELL.w, ch = CLAUDE_ASCII_CELL.h
-    const kx = cols * cw / W, ky = rows * ch / H, time = still ? 0 : t
-    // One glyph per cell: a later figure (the cast, over falling glyphs over
-    // twinkles) takes the cell.
-    const mask = new Uint8Array(cols * rows), cells = new Map()
-    const tone = color => sc.colors[color][dark ? 0 : 1]
-    const put = (lines, x, y, color, opacity) => {
-      const c0 = Math.round(x * kx / cw), r0 = Math.round(y * ky / ch)
-      lines.forEach((line, r) => {
-        const row = r0 + r
-        if (row < 0 || row >= rows) return
-        for (let c = 0; c < line.length; c++) {
-          const col = c0 + c
-          if (col < 0 || col >= cols || line[c] === ' ') continue
-          mask[row * cols + col] = 1
-          cells.set(row * cols + col, { x: col * cw, y: row * ch, glyph: line[c], color: tone(color), opacity })
-        }
-      })
-    }
-    // Wrapped into 0..1 for any start offset.
-    const phase = (start, secs) => (((time - start) / secs) % 1 + 1) % 1
-    for (const s of cast.twinkle) put([s.glyph], s.x, s.y, s.color, s.opacity * (0.35 + 0.65 * (0.5 + 0.5 * Math.cos((time + s.start) / s.secs * Math.PI * 2))))
-    for (const s of cast.fall) {
-      const p = phase(s.start, s.secs)
-      put([s.glyph], s.x + s.drift * p + Math.sin((time + s.start) * 0.8) * 6, -40 + (H + 70) * p, s.color, s.opacity)
-    }
-    for (const a of cast.actors) {
-      const p = phase(a.start, a.secs)
-      const fw = Math.max(...a.lines.map(line => line.length)) * cw / kx, fh = a.lines.length * ch / ky
-      if (a.motion === 'left' || a.motion === 'right') {
-        const from = a.motion === 'left' ? W + 40 : -fw - 40, to = a.motion === 'left' ? -fw - 40 : W + 40
-        put(a.lines, a.x + from + (to - from) * p, a.y + Math.sin(p * Math.PI * 2 * Math.max(1, Math.round(a.secs / 8))) * 12, a.color, a.opacity)
-      } else if (a.motion === 'up' || a.motion === 'down') {
-        const from = a.motion === 'up' ? H + 40 : -fh - 40, to = a.motion === 'up' ? -fh - 40 : H + 40
-        put(a.lines, a.x + Math.sin(p * Math.PI * 2 * Math.max(1, Math.round(a.secs / 9))) * 18, from + (to - from) * p, a.color, a.opacity)
-      } else if (a.motion === 'fly') {
-        put(a.lines, a.x - 900 * p, a.y + 520 * p, a.color, a.opacity * (p < 0.85 ? 1 : (1 - p) / 0.15))
-      } else if (a.motion === 'hang') {
-        // Down a thread of "|" to a third of the pane and back up again.
-        const drop = (0.5 - 0.5 * Math.cos(p * Math.PI * 2)) * 330
-        const mid = a.x + Math.floor(Math.max(...a.lines.map(line => line.length)) / 2) * cw / kx
-        put(Array.from({ length: Math.max(0, Math.round((a.y + drop) * ky / ch)) }, () => '|'), mid, 0, a.color, a.opacity * 0.4)
-        put(a.lines, a.x, a.y + drop, a.color, a.opacity)
-      } else {
-        // A figure that stays put is kept whole inside the pane.
-        const x = Math.min(W - fw, Math.max(0, a.x)), y = Math.min(H - fh - 8, Math.max(8, a.y))
-        put(a.lines, x, y + Math.sin(p * Math.PI * 2) * 7, a.color, a.opacity)
-      }
-    }
-    return { mask, cells }
-  }
-  const drawFigures = cells => {
-    for (const cell of cells.values()) {
-      ctx.globalAlpha = cell.opacity
-      ctx.fillStyle = cell.color
-      ctx.fillText(cell.glyph, cell.x, cell.y)
     }
     ctx.globalAlpha = 1
   }
@@ -16587,7 +19470,7 @@ function installClaudeAsciiBackdrop({ document: doc = globalThis.document, windo
       cols = rows = 0
     }
     if (canvas.parentElement !== host) host.prepend(canvas)
-    if (!frame) frame = win.requestAnimationFrame(draw)
+    queueDraw()
   }
   const onPointer = event => {
     // Reduced motion keeps the backdrop still, so a click leaves no ripple.
@@ -16595,24 +19478,25 @@ function installClaudeAsciiBackdrop({ document: doc = globalThis.document, windo
     if (event.target.closest?.("button, a, input, textarea, [contenteditable='true'], [role='menu'], [data-slot='composer-root']")) return
     const rect = host.getBoundingClientRect()
     drop(event.clientX - rect.left, event.clientY - rect.top, 3)
-    if (!frame) frame = win.requestAnimationFrame(draw)
+    queueDraw()
   }
   let pending = 0
   const schedule = () => { if (!pending && !disposed) pending = win.setTimeout(() => { pending = 0; place() }, 120) }
   // Batches only inside regions Hermes redraws all the time (xterm, statusbar, popper, editor, diffs)
   // never change what this places; they used to wake it many times a second.
-  const outside = records => records.some(record => { const node = record.target.nodeType === 1 ? record.target : record.target.parentElement; return !node?.closest(".xterm, [data-slot='statusbar'], [data-radix-popper-content-wrapper], .cm-editor, [data-claude-changes-diffs], [contenteditable='true'], textarea") })
-  const observer = new win.MutationObserver(records => { if (outside(records)) schedule() })
-  observer.observe(doc.body, { childList: true, subtree: true })
+  const observer = watchBodyOutsideRegions(win, doc, ".xterm, [data-slot='statusbar'], [data-radix-popper-content-wrapper], .cm-editor, [data-claude-changes-diffs], [contenteditable='true'], textarea", schedule)
   const themeObserver = new win.MutationObserver(schedule)
-  themeObserver.observe(doc.documentElement, { attributes: true, attributeFilter: ['data-hermes-theme', 'data-hermes-mode', 'data-claude-chat-look', 'data-claude-ascii-glyphs', 'data-claude-ascii-scene'] })
+  themeObserver.observe(doc.documentElement, { attributes: true, attributeFilter: ['data-hermes-theme', 'data-hermes-mode', 'data-claude-chat-look', 'data-claude-ascii-glyphs'] })
   doc.addEventListener('visibilitychange', schedule)
   doc.addEventListener('pointerdown', onPointer, true)
   win.addEventListener('resize', schedule)
   win.addEventListener('focus', schedule)
   place()
+  const offAvatar = avatar?.subscribe?.(() => { if (landing && !disposed) markLanding() })
   return () => {
     disposed = true
+    offAvatar?.()
+    if (given === undefined) avatar?.dispose?.()
     observer.disconnect()
     themeObserver.disconnect()
     if (pending) win.clearTimeout(pending)
@@ -16648,12 +19532,12 @@ function claudeAgeLabel(epoch, now = Date.now()) {
   const ms = !epoch ? 0 : epoch > 1e12 ? epoch : epoch * 1000
   if (!ms) return ''
   const hours = (now - ms) / 36e5
-  if (hours < 1) return 'Past hour'
-  if (hours < 24) return 'Today'
-  if (hours < 48) return 'Yesterday'
-  if (hours < 24 * 7) return 'Past week'
-  if (hours < 24 * 31) return 'Past month'
-  return 'Older'
+  if (hours < 1) return skinText('Past hour')
+  if (hours < 24) return skinText('today')
+  if (hours < 48) return skinText('Yesterday')
+  if (hours < 24 * 7) return skinText('Past week')
+  if (hours < 24 * 31) return skinText('Past month')
+  return skinText('Older')
 }
 
 // Hermes actions left out of the search: key-level composer and terminal
@@ -16708,9 +19592,9 @@ function installClaudeSearchDialog({ host: api = host, runAction, listActions, s
   const sessionItem = row => ({
     kind: 'session',
     icon: projectOf(row) ? 'code' : 'comment',
-    title: row.title || row.preview || 'Untitled',
+    title: row.title || row.preview || skinText('Untitled'),
     meta: claudeAgeLabel(row.last_active || row.started_at),
-    kindLabel: projectOf(row) ? 'Code session' : 'Session',
+    kindLabel: skinText(projectOf(row) ? 'Code session' : 'Session'),
     row,
     run: () => { close(); Promise.resolve(api?.openSession?.(row.id)).catch(error => console.warn('[claude-chat-look] openSession failed', error)) }
   })
@@ -16727,18 +19611,18 @@ function installClaudeSearchDialog({ host: api = host, runAction, listActions, s
       kind: 'project',
       icon: 'folder-library',
       title: baseName(entry.key),
-      meta: entry.rows.length + (entry.rows.length === 1 ? ' session' : ' sessions') + ' · ' + claudeAgeLabel(entry.rows[0].last_active || entry.rows[0].started_at),
-      kindLabel: 'Project',
+      meta: skinText(entry.rows.length === 1 ? 'session-count-one' : 'session-count', entry.rows.length) + ' · ' + claudeAgeLabel(entry.rows[0].last_active || entry.rows[0].started_at),
+      kindLabel: skinText('Project'),
       run: () => sessionItem(entry.rows[0]).run()
     }))
   }
-  const newSession = { kind: 'action', icon: 'add', title: 'New session', meta: '', kindLabel: 'Action', run: () => { close(); run('session.new') } }
   const actions = () => {
+    const newSession = { kind: 'action', icon: 'add', title: skinText('new-session'), meta: '', kindLabel: skinText('Action'), run: () => { close(); run('session.new') } }
     let allowed = []
     try { allowed = listActions?.() || [] } catch {}
     const hermes = allowed.filter(action => typeof action?.id === 'string' && !CLAUDE_SEARCH_SKIPPED_ACTIONS.test(action.id))
-      .map(action => ({ kind: 'action', icon: 'zap', title: action.label || action.id, meta: '', kindLabel: 'Hermes action', keywords: action.id, run: () => { close(); run(action.id) } }))
-    const palette = { kind: 'action', icon: 'terminal', title: 'Hermes command palette', meta: 'Ctrl P', kindLabel: 'Action', keywords: 'all commands plugins', run: () => { close(); run('nav.commandPalette') } }
+      .map(action => ({ kind: 'action', icon: 'zap', title: action.label || action.id, meta: '', kindLabel: skinText('Hermes action'), keywords: action.id, run: () => { close(); run(action.id) } }))
+    const palette = { kind: 'action', icon: 'terminal', title: skinText('Hermes command palette'), meta: 'Ctrl P', kindLabel: skinText('Action'), keywords: 'all commands plugins', run: () => { close(); run('nav.commandPalette') } }
     const known = new Set(mirror.map(row => row.label.toLowerCase()))
     return [newSession, ...hermes.filter(item => !known.has(item.title.toLowerCase())), palette]
   }
@@ -16751,7 +19635,7 @@ function installClaudeSearchDialog({ host: api = host, runAction, listActions, s
   const MIRROR = 'data-claude-palette-mirror'
   const paletteRoot = () => doc.querySelector('[cmdk-root]')
   const hidePalette = on => on ? doc.documentElement.setAttribute(MIRROR, '') : doc.documentElement.removeAttribute(MIRROR)
-  const nextFrame = () => new Promise(resolve => win.requestAnimationFrame(() => resolve()))
+  const nextFrame = () => nextAnimationFrame(win)
   const waitFor = async (test, ms) => {
     const end = Date.now() + ms
     while (!test() && Date.now() < end) await nextFrame()
@@ -16816,7 +19700,7 @@ function installClaudeSearchDialog({ host: api = host, runAction, listActions, s
   // The search already has New session and the skin's settings of its own.
   const paletteItems = () => mirror.filter(row => row.id !== 'nav-new' && !row.id.startsWith('plugin:claude-chat-look:'))
     .map(row => ({ kind: 'palette', icon: 'symbol-event', title: row.label, meta: row.detail || row.keys, state: Boolean(row.detail), kindLabel: row.group, group: row.group, keywords: row.group + ' ' + row.detail, run: () => runPaletteRow(row) }))
-  const skin = () => settings.map(setting => ({ kind: 'setting', icon: 'settings-gear', title: setting.label, meta: setting.detail(), state: !setting.opens, kindLabel: 'Setting', keywords: setting.keywords.join(' '), run: () => { if (setting.opens) { close(); setting.run() } else { setting.run(); render() } } }))
+  const skin = () => settings.map(setting => ({ kind: 'setting', icon: 'settings-gear', title: setting.label, meta: setting.detail(), state: !setting.opens, kindLabel: skinText('Setting'), keywords: setting.keywords.join(' '), run: () => { if (setting.opens) { close(); setting.run() } else { setting.run(); render() } } }))
   const matches = item => !query || (item.title + ' ' + (item.keywords || '')).toLowerCase().includes(query.toLowerCase())
   // Hermes' palette groups (Go to, Commands, Command Center, Appearance,
   // Settings…), in its order. Its Projects rows join the Projects tab.
@@ -16839,12 +19723,12 @@ function installClaudeSearchDialog({ host: api = host, runAction, listActions, s
     // sessions as soon as they have loaded.
     const groups = paletteGroups().map(group => ({ heading: group, items: palette.filter(item => item.group === group) }))
     // (Loading sessions shows as a quiet line under Recents, the rest below.)
-    const recent = sessions === null ? { heading: 'Recents', items: [], loading: 'Loading…' } : query ? { heading: 'Sessions', items: sessions.map(sessionItem).filter(matches).slice(0, 20) } : { heading: 'Recents', items: sessions.slice(0, 8).map(sessionItem) }
+    const recent = sessions === null ? { heading: skinText('Recents'), items: [], loading: skinText('Loading…') } : query ? { heading: skinText('Sessions'), items: sessions.map(sessionItem).filter(matches).slice(0, 20) } : { heading: skinText('Recents'), items: sessions.slice(0, 8).map(sessionItem) }
     return [
       recent,
-      { heading: 'Projects', items: [...hermesProjects, ...projects().filter(matches).slice(0, 8)] },
+      { heading: skinText('Projects'), items: [...hermesProjects, ...projects().filter(matches).slice(0, 8)] },
       ...groups,
-      { heading: 'Actions', items: actions().filter(matches) },
+      { heading: skinText('Actions'), items: actions().filter(matches) },
       { heading: 'Claude Skin', items: skin().filter(matches) }
     ].filter(section => section.loading || section.items.length)
   }
@@ -16862,11 +19746,17 @@ function installClaudeSearchDialog({ host: api = host, runAction, listActions, s
     sub.textContent = [item.kindLabel, item.meta].filter(Boolean).join(' · ')
     head.append(title, sub)
     rowMenu.append(head)
-    const entries = [['Open', item.run]]
+    const entries = [[skinText('open'), item.run]]
     if (item.kind === 'session') {
       const pinned = Boolean(item.row.pinned)
-      entries.push([pinned ? 'Unpin' : 'Pin', () => {
-        try { api?.sessions?.pin?.(item.row.id, !pinned) } catch (error) { console.warn('[claude-chat-look] pin failed', error) }
+      entries.push([skinText(pinned ? 'Unpin' : 'Pin'), () => {
+        Promise.resolve()
+          .then(() => api?.sessions?.pin?.(item.row.id, !pinned))
+          .catch(error => {
+            console.warn('[claude-chat-look] pin failed', error)
+            item.row.pinned = pinned
+            render()
+          })
         item.row.pinned = !pinned
         closeRowMenu()
         render()
@@ -16897,7 +19787,7 @@ function installClaudeSearchDialog({ host: api = host, runAction, listActions, s
       button.type = 'button'
       button.setAttribute('role', 'tab')
       button.setAttribute('aria-selected', String(entry.id === tab))
-      button.textContent = entry.label
+      button.textContent = entry.group ? entry.label : skinText(entry.label)
       button.addEventListener('click', () => setTab(entry.id))
       tabsEl.append(button)
     }
@@ -16913,10 +19803,10 @@ function installClaudeSearchDialog({ host: api = host, runAction, listActions, s
       const empty = doc.createElement('div')
       empty.dataset.claudeSearchEmpty = ''
       const note = doc.createElement('p')
-      note.textContent = current.note
+      note.textContent = skinText(current.note)
       const go = doc.createElement('button')
       go.type = 'button'
-      go.textContent = current.button
+      go.textContent = skinText(current.button)
       go.addEventListener('click', () => { close(); run(current.page) })
       empty.append(note, go)
       list.append(empty)
@@ -16926,7 +19816,7 @@ function installClaudeSearchDialog({ host: api = host, runAction, listActions, s
       if (section.loading === true) {
         const wait = doc.createElement('div')
         wait.dataset.claudeSearchEmpty = ''
-        wait.textContent = 'Loading…'
+        wait.textContent = skinText('Loading…')
         list.append(wait)
         continue
       }
@@ -16960,7 +19850,7 @@ function installClaudeSearchDialog({ host: api = host, runAction, listActions, s
         meta.textContent = item.meta
         const more = doc.createElement('button')
         more.type = 'button'
-        more.setAttribute('aria-label', 'Actions')
+        more.setAttribute('aria-label', skinText('Actions'))
         more.dataset.claudeSearchMore = ''
         more.append(glyph('ellipsis'))
         more.addEventListener('click', event => { event.stopPropagation(); selected = index; openRowMenu(item, more) })
@@ -16977,12 +19867,12 @@ function installClaudeSearchDialog({ host: api = host, runAction, listActions, s
       const empty = doc.createElement('div')
       empty.dataset.claudeSearchEmpty = ''
       const note = doc.createElement('p')
-      note.textContent = 'No results in ' + current.label
+      note.textContent = skinText('no-results', current.group ? current.label : skinText(current.label))
       empty.append(note)
       if (tab !== 'all') {
         const all = doc.createElement('button')
         all.type = 'button'
-        all.textContent = 'Search all'
+        all.textContent = skinText('Search all')
         all.addEventListener('click', () => setTab('all'))
         empty.append(all)
       }
@@ -17074,19 +19964,19 @@ function installClaudeSearchDialog({ host: api = host, runAction, listActions, s
     })
     const panel = doc.createElement('div')
     panel.setAttribute('role', 'dialog')
-    panel.setAttribute('aria-label', 'Search')
+    panel.setAttribute('aria-label', skinText('search'))
     panel.setAttribute('aria-modal', 'true')
     panel.dataset.claudeSearchPanel = ''
     const head = doc.createElement('div')
     head.dataset.claudeSearchHead = ''
     input = doc.createElement('input')
     input.type = 'text'
-    input.placeholder = 'Search'
-    input.setAttribute('aria-label', 'Search')
+    input.placeholder = skinText('search')
+    input.setAttribute('aria-label', skinText('search'))
     input.addEventListener('input', () => { query = input.value.trim(); selected = 0; render() })
     const x = doc.createElement('button')
     x.type = 'button'
-    x.setAttribute('aria-label', 'Close')
+    x.setAttribute('aria-label', skinText('close'))
     x.dataset.claudeSearchClose = ''
     x.append(glyph('close'))
     x.addEventListener('click', close)
@@ -17099,9 +19989,9 @@ function installClaudeSearchDialog({ host: api = host, runAction, listActions, s
     list.dataset.claudeSearchList = ''
     const foot = doc.createElement('div')
     foot.dataset.claudeSearchFoot = ''
-    for (const [label, ...keys] of [['Close', 'Esc'], ['Change type', '←', '→'], ['Actions', 'Alt', '↵']]) {
+    for (const [label, ...keys] of [['close', 'Esc'], ['Change type', '←', '→'], ['Actions', 'Alt', '↵']]) {
       const hint = doc.createElement('span')
-      hint.append(label, ...keys.map(kbd))
+      hint.append(skinText(label), ...keys.map(kbd))
       foot.append(hint)
     }
     panel.append(head, tabsEl, list, foot)
@@ -17155,19 +20045,39 @@ const CLAUDE_NAV_STORAGE_KEY = 'claude-chat-look.sidebar.visible'
 const CLAUDE_NAV_ALWAYS = 'sidebar-nav-new-session'
 const CLAUDE_NAV_DEFAULT_VISIBLE = 3
 
+// ArrowUp / ArrowDown (wrapping), Home and End walk a menu the keyboard is
+// in, past disabled or hidden rows. Returns whether it took the key.
+function moveMenuFocus(menu, event) {
+  if (!menu || !['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(event.key)) return false
+  const focused = menu.ownerDocument.activeElement
+  if (!menu.contains(focused)) return false
+  const rows = [...menu.querySelectorAll("[role='menuitem'], [role='menuitemradio'], [data-claude-picker-item]")]
+    .filter(row => !row.disabled && row.getAttribute('aria-disabled') !== 'true' && row.getClientRects().length)
+  if (!rows.length) return false
+  const at = rows.indexOf(focused)
+  let next = 0
+  if (event.key === 'End') next = rows.length - 1
+  else if (event.key === 'ArrowDown') next = (at + 1) % rows.length
+  else if (event.key === 'ArrowUp') next = at <= 0 ? rows.length - 1 : at - 1
+  event.preventDefault()
+  event.stopPropagation()
+  rows[next].focus()
+  return true
+}
+
 function installClaudeSidebarMore({ document: doc = globalThis.document, window: win = globalThis.window, runAction, openSearch } = {}) {
   if (!doc?.body || !win) return () => {}
   let frame = 0, disposed = false, moreItem = null, menu = null, editor = null, menuByHover = false, hoverTimer = 0, unhoverTimer = 0
   const readVisible = () => {
     try {
-      const raw = win.localStorage?.getItem(CLAUDE_NAV_STORAGE_KEY)
+      const raw = readSkinStoredText(win, CLAUDE_NAV_STORAGE_KEY)
       const list = raw ? JSON.parse(raw) : null
       return Array.isArray(list) ? new Set(list.filter(id => typeof id === 'string')) : null
     } catch { return null }
   }
   let visible = readVisible()
   const writeVisible = () => {
-    try { win.localStorage?.setItem(CLAUDE_NAV_STORAGE_KEY, JSON.stringify([...visible])) } catch { /* Private window: session only. */ }
+    writeSkinStoredText(win, CLAUDE_NAV_STORAGE_KEY, JSON.stringify([...visible]))
   }
   const navList = () => doc.querySelector("[data-tour='sessions-sidebar'] ul[data-sidebar='menu']:has([data-tour^='sidebar-nav-'])")
   const entries = list => [...list.children].map(li => {
@@ -17219,21 +20129,21 @@ function installClaudeSidebarMore({ document: doc = globalThis.document, window:
     const panel = doc.createElement('div')
     panel.setAttribute('role', 'dialog')
     panel.setAttribute('aria-modal', 'true')
-    panel.setAttribute('aria-label', 'Edit sidebar')
+    panel.setAttribute('aria-label', skinText('edit-sidebar'))
     panel.dataset.claudeSidebarEditorPanel = ''
     const head = doc.createElement('div')
     head.dataset.claudeSidebarEditorHead = ''
     const title = doc.createElement('h2')
-    title.textContent = 'Edit sidebar'
+    title.textContent = skinText('edit-sidebar')
     const close = doc.createElement('button')
     close.type = 'button'
-    close.setAttribute('aria-label', 'Close')
+    close.setAttribute('aria-label', skinText('close'))
     close.dataset.claudeSidebarEditorClose = ''
     close.append(glyphOf('codicon-close'))
     close.addEventListener('click', closeEditor)
     head.append(title, close)
     const note = doc.createElement('p')
-    note.textContent = 'Choose which items appear in your sidebar.'
+    note.textContent = skinText('edit-sidebar-note')
     const rows = doc.createElement('div')
     rows.dataset.claudeSidebarEditorRows = ''
     for (const entry of all) {
@@ -17259,7 +20169,7 @@ function installClaudeSidebarMore({ document: doc = globalThis.document, window:
     foot.dataset.claudeSidebarEditorFoot = ''
     const done = doc.createElement('button')
     done.type = 'button'
-    done.textContent = 'Done'
+    done.textContent = skinText('done')
     done.dataset.claudeSidebarEditorDone = ''
     done.addEventListener('click', closeEditor)
     foot.append(done)
@@ -17286,6 +20196,14 @@ function installClaudeSidebarMore({ document: doc = globalThis.document, window:
     menu = doc.createElement('div')
     menu.addEventListener('pointerenter', onHoverIn)
     menu.addEventListener('pointerleave', onHoverOut)
+    // Tabbing out of the menu (it sits at the end of <body>) closes it and
+    // lands back on More rather than wherever the document order leads.
+    menu.addEventListener('focusout', event => {
+      const to = event.relatedTarget
+      if (!menu || !to || menu.contains(to) || moreItem?.contains(to)) return
+      closeMenu()
+      moreItem?.querySelector('button')?.focus()
+    })
     menu.setAttribute('role', 'menu')
     menu.dataset.claudeAccountMenu = ''
     menu.dataset.claudeMoreMenu = ''
@@ -17310,11 +20228,16 @@ function installClaudeSidebarMore({ document: doc = globalThis.document, window:
       separator.dataset.claudeAccountSeparator = ''
       menu.append(separator)
     }
-    add('Edit sidebar…', '', openEditor)
+    // Under rows with glyphs it keeps an empty glyph slot, so the labels line up.
+    add(skinText('edit-sidebar') + '…', hidden.length ? 'codicon-blank' : '', openEditor)
     doc.body.append(menu)
     const rect = moreItem.getBoundingClientRect()
-    menu.style.left = Math.round(rect.right + 4) + 'px'
-    menu.style.top = Math.round(rect.top) + 'px'
+    // 4px beside the row; on its left when the right side has no room (a
+    // sidebar swapped to the right), and never past the window's foot.
+    const width = menu.offsetWidth, height = menu.offsetHeight
+    const left = rect.right + 4 + width > win.innerWidth - 8 ? rect.left - 4 - width : rect.right + 4
+    menu.style.left = Math.round(Math.max(8, left)) + 'px'
+    menu.style.top = Math.round(Math.max(8, Math.min(rect.top, win.innerHeight - height - 8))) + 'px'
     moreItem.querySelector('button')?.setAttribute('aria-expanded', 'true')
     if (!hover) menu.querySelector('button')?.focus()
   }
@@ -17343,7 +20266,7 @@ function installClaudeSidebarMore({ document: doc = globalThis.document, window:
     button.setAttribute('aria-expanded', 'false')
     const text = doc.createElement('span')
     text.className = 'min-w-0 truncate'
-    text.textContent = 'More'
+    text.textContent = skinText('more')
     button.append(glyphOf('codicon-chevron-right'), text)
     button.addEventListener('click', () => openMenu('click'))
     button.addEventListener('pointerenter', onHoverIn)
@@ -17358,7 +20281,7 @@ function installClaudeSidebarMore({ document: doc = globalThis.document, window:
     const label = button?.querySelector('span')
     if (!button || !label) return
     const current = all.find((entry, index) => !isShown(entry, index) && entry.button?.classList.contains('bg-(--ui-control-active-background)'))
-    const text = current ? current.label : 'More'
+    const text = current ? current.label : skinText('more')
     if (label.textContent !== text) label.textContent = text
     if (button.hasAttribute('data-claude-current') !== Boolean(current)) button.toggleAttribute('data-claude-current', Boolean(current))
   }
@@ -17377,14 +20300,14 @@ function installClaudeSidebarMore({ document: doc = globalThis.document, window:
   const placePaletteFoot = () => {
     const dialog = doc.querySelector("[role='dialog']:has(> [cmdk-root])")
     if (!dialog) return
-    setPlaceholder(dialog.querySelector('[cmdk-input]'), 'Search')
+    setPlaceholder(dialog.querySelector('[cmdk-input]'), skinText('search'))
     if (dialog.querySelector('[data-claude-palette-foot]')) return
     const foot = doc.createElement('div')
     foot.dataset.claudePaletteFoot = ''
     foot.setAttribute('aria-hidden', 'true')
-    for (const [label, ...keys] of [['Close', 'Esc'], ['Navigate', '↑', '↓'], ['Open', '↵']]) {
+    for (const [label, ...keys] of [['close', 'Esc'], ['navigate', '↑', '↓'], ['open', '↵']]) {
       const hint = doc.createElement('span')
-      hint.append(label)
+      hint.append(skinText(label))
       for (const key of keys) {
         const kbd = doc.createElement('kbd')
         kbd.textContent = key
@@ -17395,7 +20318,7 @@ function installClaudeSidebarMore({ document: doc = globalThis.document, window:
     dialog.append(foot)
   }
   const placeSearch = () => {
-    setPlaceholder(doc.querySelector("[data-tour='sessions-sidebar'] input[aria-label='Search sessions']"), 'Search')
+    setPlaceholder(doc.querySelector(localizedLabels("[data-tour='sessions-sidebar'] input[aria-label='Search sessions']")), skinText('search'))
     placePaletteFoot()
   }
   // Claude's search field opens its search dialog (installClaudeSearchDialog);
@@ -17404,7 +20327,7 @@ function installClaudeSidebarMore({ document: doc = globalThis.document, window:
   // button stay Hermes'.
   const onSearchPointer = event => {
     if (!isClaude()) return
-    const field = event.target?.closest?.("[data-tour='sessions-sidebar'] div:has(> input[aria-label='Search sessions'])")
+    const field = event.target?.closest?.(localizedLabels("[data-tour='sessions-sidebar'] div:has(> input[aria-label='Search sessions'])"))
     if (!field || event.target.closest('button') || field.querySelector('input')?.value) return
     event.preventDefault()
     event.stopPropagation()
@@ -17441,6 +20364,7 @@ function installClaudeSidebarMore({ document: doc = globalThis.document, window:
       }
       return
     }
+    if (moveMenuFocus(menu, event)) return
     if (event.key !== 'Escape' || (!editor && !menu)) return
     // This Escape is ours. Left to travel, it reaches Hermes' composer
     // Escape (window, bubble) after the menu is gone and focus is on <body>,
@@ -17452,11 +20376,10 @@ function installClaudeSidebarMore({ document: doc = globalThis.document, window:
   }
   // Batches only inside regions Hermes redraws all the time (xterm, thread, statusbar, popper, editor, diffs)
   // never change what this places; they used to wake it many times a second.
-  const outside = records => records.some(record => { const node = record.target.nodeType === 1 ? record.target : record.target.parentElement; return !node?.closest(".xterm, [data-slot='thread'], [data-slot='statusbar'], [data-radix-popper-content-wrapper], .cm-editor, [data-claude-changes-diffs], [contenteditable='true'], textarea") })
-  const observer = new win.MutationObserver(records => { if (outside(records)) schedule() })
-  observer.observe(doc.body, { childList: true, subtree: true })
+  const observer = watchBodyOutsideRegions(win, doc, ".xterm, [data-slot='thread'], [data-slot='statusbar'], [data-radix-popper-content-wrapper], .cm-editor, [data-claude-changes-diffs], [contenteditable='true'], textarea", schedule)
   const themeObserver = new win.MutationObserver(schedule)
   themeObserver.observe(doc.documentElement, { attributes: true, attributeFilter: ['data-hermes-theme'] })
+  const stopLanguage = onSkinLanguageChange(win, schedule)
   doc.addEventListener('pointerdown', onPointer, true)
   doc.addEventListener('pointerdown', onSearchPointer, true)
   doc.addEventListener('keydown', onKey, true)
@@ -17465,6 +20388,7 @@ function installClaudeSidebarMore({ document: doc = globalThis.document, window:
     disposed = true
     observer.disconnect()
     themeObserver.disconnect()
+    stopLanguage()
     doc.removeEventListener('pointerdown', onSearchPointer, true)
     for (const foot of doc.querySelectorAll('[data-claude-palette-foot]')) foot.remove()
     if (frame) win.cancelAnimationFrame(frame)
@@ -17489,14 +20413,15 @@ function installClaudeSidebarMore({ document: doc = globalThis.document, window:
 // place, as Claude's does: a click turns it into a field, and Enter or
 // leaving the field renames through Hermes' own Rename dialog, unseen.
 const CLAUDE_TITLE_TAB = "[data-zone-tabstrip='grp-main'] [role='tab']:is([aria-selected='true'], [data-active='true'])"
-const CLAUDE_TITLE_TAB_ONLY = new Set(['Reload', 'Close', 'Close others', 'Close to the right', 'Close all', 'Hide tab bar'])
+// The tab-only entries as [English, Hermes key].
+const CLAUDE_TITLE_TAB_ONLY = [['Reload', 'zones.reload'], ['Close', 'common.close'], ['Close others', 'zones.closeOthers'], ['Close to the right', 'zones.closeToRight'], ['Close all', 'zones.closeAll'], ['Hide tab bar', 'sidebar.row.hideTabBar']]
 // Claude's caret tooltip cuts a long title at 80 characters.
 const CLAUDE_TITLE_TIP_MAX = 80
 
 function claudeTitleTip(title) {
   const name = String(title || '').trim()
-  if (!name) return 'More options'
-  return 'More options for ' + (name.length <= CLAUDE_TITLE_TIP_MAX ? name : name.slice(0, CLAUDE_TITLE_TIP_MAX - 1).trimEnd() + '…')
+  if (!name) return skinText('more-options')
+  return skinText('more-options-for', name.length <= CLAUDE_TITLE_TIP_MAX ? name : name.slice(0, CLAUDE_TITLE_TIP_MAX - 1).trimEnd() + '…')
 }
 
 function installClaudeTitleMenu({ document: doc = globalThis.document, window: win = globalThis.window } = {}) {
@@ -17504,7 +20429,6 @@ function installClaudeTitleMenu({ document: doc = globalThis.document, window: w
   let frame = 0, disposed = false, chevron = null, pending = 0, title = null, editing = null, proxying = false
   const root = doc.documentElement
   const isClaude = () => root.getAttribute('data-claude-chat-look') === 'true'
-  const setAttr = (node, name, value) => { if (node.getAttribute(name) !== value) node.setAttribute(name, value) }
   // A fresh session (no message yet) has nothing to rename or act on.
   const renameable = tab => Boolean(tab.closest('[data-tree-group]')?.matches('[data-claude-has~="slot-message"]'))
   const unmark = span => {
@@ -17515,10 +20439,10 @@ function installClaudeTitleMenu({ document: doc = globalThis.document, window: w
   // session", the caret "More options for {name}" (its tooltip cut short).
   const label = () => {
     const name = title?.textContent.trim() || ''
-    if (title) setAttr(title, 'aria-label', name + ', rename session')
+    if (title) setAttributeIfChanged(title, 'aria-label', skinText('rename-session', name))
     if (chevron) {
-      setAttr(chevron, 'aria-label', name ? 'More options for ' + name : 'More options')
-      setAttr(chevron, 'data-claude-tip', claudeTitleTip(name))
+      setAttributeIfChanged(chevron, 'aria-label', name ? skinText('more-options-for', name) : skinText('more-options'))
+      setAttributeIfChanged(chevron, 'data-claude-tip', claudeTitleTip(name))
     }
   }
   const tidy = menu => {
@@ -17526,7 +20450,8 @@ function installClaudeTitleMenu({ document: doc = globalThis.document, window: w
     const kids = [...menu.children]
     for (const item of kids) {
       if (item.getAttribute('role') === 'separator') continue
-      const hide = CLAUDE_TITLE_TAB_ONLY.has(item.textContent.trim())
+      const text = item.textContent.trim()
+      const hide = CLAUDE_TITLE_TAB_ONLY.some(([english, key]) => hermesTexts(english, key).includes(text))
       if (hide !== item.hasAttribute('data-claude-title-menu-hidden')) item.toggleAttribute('data-claude-title-menu-hidden', hide)
     }
     // A separator survives only between two visible groups.
@@ -17580,7 +20505,7 @@ function installClaudeTitleMenu({ document: doc = globalThis.document, window: w
     button.addEventListener('click', open)
     return button
   }
-  const nextFrame = () => new Promise(resolve => win.requestAnimationFrame(() => resolve()))
+  const nextFrame = () => nextAnimationFrame(win)
   const waitFor = async (find, frames) => {
     for (let i = 0; i < frames && !disposed; i++) { const found = find(); if (found) return found; await nextFrame() }
     return find()
@@ -17611,7 +20536,8 @@ function installClaudeTitleMenu({ document: doc = globalThis.document, window: w
       await nextFrame()
       await nextFrame()
       const buttons = [...dialog.querySelectorAll('button')].filter(button => button.getAttribute('data-slot') !== 'dialog-close-button')
-      const save = buttons.find(button => button.textContent.trim() === 'Save') || buttons.pop()
+      const saveWords = hermesTexts('Save', 'common.save')
+      const save = buttons.find(button => saveWords.includes(button.textContent.trim())) || buttons.pop()
       save?.click()
       // Hermes disables Save while it renames: the wait follows that, not a
       // fixed time, so a slow save stays unseen and a refusal shows at once.
@@ -17688,7 +20614,7 @@ function installClaudeTitleMenu({ document: doc = globalThis.document, window: w
     const span = content && renameable(content.parentElement) ? content.querySelector(':scope > :is(span, button) > span.truncate') : null
     if (title && title !== span) unmark(title)
     title = span
-    if (title) setAttr(title, 'data-claude-title-rename', '')
+    if (title) setAttributeIfChanged(title, 'data-claude-title-rename', '')
     // The field belongs to the title it was opened on.
     if (editing && (!editing.tab.isConnected || !editing.tab.matches(CLAUDE_TITLE_TAB) || !isClaude())) finish(false)
     if (!content) { chevron?.remove(); return }
@@ -17699,12 +20625,11 @@ function installClaudeTitleMenu({ document: doc = globalThis.document, window: w
   const schedule = () => { if (!frame && !disposed) frame = win.requestAnimationFrame(place) }
   // Batches only inside regions Hermes redraws all the time (xterm, thread, statusbar, editor, diffs)
   // never change what this places; they used to wake it many times a second.
-  const outside = records => records.some(record => { const node = record.target.nodeType === 1 ? record.target : record.target.parentElement; return !node?.closest(".xterm, [data-slot='thread'], [data-slot='statusbar'], .cm-editor, [data-claude-changes-diffs], [contenteditable='true'], textarea") })
-  const observer = new win.MutationObserver(records => { if (outside(records)) schedule() })
-  observer.observe(doc.body, { childList: true, subtree: true, attributes: true, attributeFilter: ['aria-selected', 'data-active', 'data-claude-has'] })
+  const observer = watchBodyOutsideRegions(win, doc, ".xterm, [data-slot='thread'], [data-slot='statusbar'], .cm-editor, [data-claude-changes-diffs], [contenteditable='true'], textarea", schedule, { childList: true, subtree: true, attributes: true, attributeFilter: ['aria-selected', 'data-active', 'data-claude-has'] })
   // Leaving the Claude look takes the chevron and the title's marks away.
   const lookObserver = new win.MutationObserver(schedule)
   lookObserver.observe(root, { attributes: true, attributeFilter: ['data-claude-chat-look'] })
+  const stopLanguage = onSkinLanguageChange(win, schedule)
   doc.addEventListener('click', onClick, true)
   doc.addEventListener('contextmenu', onContextMenu, true)
   doc.addEventListener('pointerover', onOver, true)
@@ -17713,6 +20638,7 @@ function installClaudeTitleMenu({ document: doc = globalThis.document, window: w
     disposed = true
     observer.disconnect()
     lookObserver.disconnect()
+    stopLanguage()
     doc.removeEventListener('click', onClick, true)
     doc.removeEventListener('contextmenu', onContextMenu, true)
     doc.removeEventListener('pointerover', onOver, true)
@@ -17738,7 +20664,7 @@ function installClaudeTitleMenu({ document: doc = globalThis.document, window: w
 //    thinking…" from 15s and so on, read off Hermes' own timer; once settled,
 //    "Thought for 1m 5s" where Hermes writes "1:05". Only Hermes' English
 //    words are replaced, so other languages keep theirs.
-const CLAUDE_THINK_PHRASES = [[60, 'Almost done thinking…'], [45, 'Thinking some more…'], [30, 'Thinking more…'], [15, 'Still thinking…'], [0, 'Thinking…']]
+const CLAUDE_THINK_PHRASES = [[60, 'think-60'], [45, 'think-45'], [30, 'think-30'], [15, 'think-15'], [0, 'think-0']]
 const CLAUDE_LIVE_PROMPT_ID = /^user-(?!inflight-|queued-|pending-)/
 
 function claudeTimerSeconds(text) {
@@ -17748,22 +20674,22 @@ function claudeTimerSeconds(text) {
 }
 
 function claudeThoughtFor(seconds) {
-  if (seconds < 60) return `Thought for ${seconds}s`
+  if (seconds < 60) return skinText('think-done', `${seconds}s`)
   const minutes = Math.floor(seconds / 60), restSeconds = seconds % 60
-  if (minutes < 60) return restSeconds ? `Thought for ${minutes}m ${restSeconds}s` : `Thought for ${minutes}m`
+  if (minutes < 60) return skinText('think-done', restSeconds ? `${minutes}m ${restSeconds}s` : `${minutes}m`)
   const hours = Math.floor(minutes / 60), restMinutes = minutes % 60
-  return restMinutes ? `Thought for ${hours}h ${restMinutes}m` : `Thought for ${hours}h`
+  return skinText('think-done', restMinutes ? `${hours}h ${restMinutes}m` : `${hours}h`)
 }
 
 // Claude's words for a thinking label, or null to keep Hermes' own.
 function claudeThinkPhrase(label, timer) {
   const text = String(label || '').trim()
-  if (text === 'Thinking') {
+  if (hermesTexts('Thinking', 'assistant.thread.thinking').includes(text)) {
     const seconds = claudeTimerSeconds(timer) ?? 0
-    return CLAUDE_THINK_PHRASES.find(([from]) => seconds >= from)[1]
+    return skinText(CLAUDE_THINK_PHRASES.find(([from]) => seconds >= from)[1])
   }
-  const settled = /^Thought for (.+)$/.exec(text)
-  const seconds = settled ? claudeTimerSeconds(settled[1]) : null
+  const settled = hermesLabelArgument(text, 'Thought for \u0000', 'assistant.thread.thoughtFor')
+  const seconds = settled ? claudeTimerSeconds(settled) : null
   return seconds === null ? null : claudeThoughtFor(seconds)
 }
 
@@ -17782,20 +20708,28 @@ function installClaudeTranscript({ document: doc = globalThis.document, window: 
     entering.clear()
   }
 
+  // Disclosures whose label has settled ("Thought for …"): the ticker skips
+  // them; a full pass (a look change, a header mutation) reads them again.
+  let settledDisclosures = new WeakSet()
   // Returns true while some label still counts up, so the ticker keeps going.
   const relabel = () => {
     let pending = false
     for (const disclosure of doc.querySelectorAll('[data-slot="aui_thinking-disclosure"]')) {
+      if (settledDisclosures.has(disclosure)) continue
       const header = disclosure.firstElementChild
       if (!header || header.matches('[data-slot="aui_thinking-body"]')) continue
       const spans = [...header.querySelectorAll('span')]
-      const label = spans.find(span => !span.firstElementChild && /^(?:Thinking|Thought for .+)$/.test(span.textContent.trim()))
+      // Hermes' words (assistant.thread.thinking / thoughtFor), in English or the app's language.
+      const thinkingWords = hermesTexts('Thinking', 'assistant.thread.thinking')
+      const isThinking = span => thinkingWords.includes(span.textContent.trim())
+      const label = spans.find(span => !span.firstElementChild && (isThinking(span) || hermesLabelArgument(span.textContent.trim(), 'Thought for \u0000', 'assistant.thread.thoughtFor')))
       if (!label) continue
       // Hermes' timer sets each character in its own span; the timer is the
       // last span reading "12s" or "1:05" (a clock time comes before it).
       const timer = spans.filter(span => span !== label && claudeTimerSeconds(span.textContent) !== null).at(-1)
       const phrase = claudeThinkPhrase(label.textContent, timer?.textContent)
-      if (label.textContent.trim() === 'Thinking') pending = true
+      if (isThinking(label)) pending = true
+      else settledDisclosures.add(disclosure)
       if (!phrase) label.removeAttribute('data-claude-think-phrase')
       else if (label.getAttribute('data-claude-think-phrase') !== phrase) label.setAttribute('data-claude-think-phrase', phrase)
     }
@@ -17811,6 +20745,7 @@ function installClaudeTranscript({ document: doc = globalThis.document, window: 
   const run = () => {
     frame = 0
     if (disposed) return
+    settledDisclosures = new WeakSet()
     if (!active()) { clearThinking(); clearEntering(); return }
     if (relabel() && !ticker) ticker = win.setInterval(tick, 1000)
   }
@@ -17873,11 +20808,14 @@ function installClaudeTranscript({ document: doc = globalThis.document, window: 
 // the added Effort row opens Hermes' own effort menu.
 const CLAUDE_MODEL_TRIGGER = "[data-slot='composer-root'] button[data-tour='model-pill']"
 const CLAUDE_EFFORT_TRIGGER = "[data-slot='composer-root'] button[data-testid='reasoning-pill']"
-const CLAUDE_EFFORT_WORDS = { Min: 'Minimal', Med: 'Medium', XHigh: 'Extra High', 'X-High': 'Extra High', 'Extra': 'Extra High' }
+const CLAUDE_EFFORT_WORDS = { Min: 'effort-minimal', Med: 'effort-medium', XHigh: 'effort-xhigh', 'X-High': 'effort-xhigh', 'Extra': 'effort-xhigh' }
 
 function claudeEffortWord(label) {
-  const short = String(label || '').replace(/^Effort:\s*/, '').trim()
-  return CLAUDE_EFFORT_WORDS[short] || short
+  // (The pill's aria-label reads "Effort: <level>", shell.modelOptions.effort.)
+  const text = String(label || '').trim()
+  const effortWord = hermesTexts('Effort', 'shell.modelOptions.effort').find(word => text.startsWith(word) && /^\s*:/.test(text.slice(word.length)))
+  const short = (effortWord ? text.slice(effortWord.length).replace(/^\s*:/, '') : text).trim()
+  return CLAUDE_EFFORT_WORDS[short] ? skinText(CLAUDE_EFFORT_WORDS[short]) : short
 }
 
 // A submenu beside a menu: to its right when it fits in the window, else to
@@ -17905,6 +20843,7 @@ function installClaudeModelPill({ document: doc = globalThis.document, window: w
   // The current model's row carries Hermes' effort submenu; opening it keeps
   // the model menu up. Without such a row, Hermes' effort dropdown stands in.
   const showEffort = (menu, row, keyboard = false) => {
+    if (!menu.isConnected) return
     closeMore(menu)
     const current = [...menu.querySelectorAll("[data-slot='dropdown-menu-sub-trigger']")].find(item => item.querySelector('.codicon-check'))
     if (!current) return openEffort()
@@ -18010,14 +20949,14 @@ function installClaudeModelPill({ document: doc = globalThis.document, window: w
         const name = (row.querySelector(':scope > span.flex .truncate') || row.querySelector(':scope > span.flex') || row).textContent.trim()
         const check = row.querySelector('.codicon-check') ? Object.assign(doc.createElement('i'), { className: 'codicon codicon-check' }) : null
         const item = proxy(name, row, check)
-        const real = row.querySelector(":scope > button[aria-pressed], :scope > button[aria-label*='avorite']")
+        const real = row.querySelector(':scope > button[aria-pressed]')
         if (real) {
           const star = doc.createElement('button')
           star.type = 'button'
           star.dataset.claudeStar = ''
           const on = real.getAttribute('aria-pressed') === 'true'
           star.setAttribute('aria-pressed', String(on))
-          star.setAttribute('aria-label', on ? 'Remove from favorites' : 'Add to favorites')
+          star.setAttribute('aria-label', skinText(on ? 'remove-favorite' : 'add-favorite'))
           star.title = star.getAttribute('aria-label')
           const glyph = doc.createElement('i')
           glyph.className = 'codicon codicon-' + (on ? 'star-full' : 'star-empty')
@@ -18042,6 +20981,7 @@ function installClaudeModelPill({ document: doc = globalThis.document, window: w
     fadeMore(list)
   }
   const openMore = (menu, row) => {
+    if (!menu.isConnected) return
     // Focusing the row closes an open Radix submenu (Effort) beside the menu.
     row.focus()
     menu.removeAttribute('data-claude-effort-open')
@@ -18080,6 +21020,7 @@ function installClaudeModelPill({ document: doc = globalThis.document, window: w
     ;(fromEffort && menu.querySelector('[data-claude-effort-row]') || menu).focus?.({ preventScroll: true })
   }
   const onNav = event => {
+    if (!modelMenuShown) return
     const menu = doc.querySelector('[data-claude-model-menu]')
     if (!menu || event.isComposing || !isClaude()) return
     const at = doc.activeElement
@@ -18142,6 +21083,8 @@ function installClaudeModelPill({ document: doc = globalThis.document, window: w
     })
     return [row, panel]
   }
+  // The pill's visible level is in Hermes' language; its aria-label is the English fallback.
+  const effortPillText = effort => effort?.querySelector(':scope > span')?.textContent.trim() || effort?.getAttribute('aria-label')
   const effortRow = menu => {
     const row = doc.createElement('div')
     row.setAttribute('role', 'menuitem')
@@ -18151,7 +21094,7 @@ function installClaudeModelPill({ document: doc = globalThis.document, window: w
     name.textContent = 'Effort'
     const value = doc.createElement('span')
     value.dataset.claudeEffortValue = ''
-    value.textContent = claudeEffortWord(doc.querySelector(CLAUDE_EFFORT_TRIGGER)?.getAttribute('aria-label'))
+    value.textContent = claudeEffortWord(effortPillText(doc.querySelector(CLAUDE_EFFORT_TRIGGER)))
     const glyph = doc.createElement('i')
     glyph.className = 'codicon codicon-chevron-right'
     glyph.setAttribute('aria-hidden', 'true')
@@ -18181,14 +21124,14 @@ function installClaudeModelPill({ document: doc = globalThis.document, window: w
     if (disposed) return
     const model = doc.querySelector(CLAUDE_MODEL_TRIGGER), effort = doc.querySelector(CLAUDE_EFFORT_TRIGGER)
     if (effort) {
-      const word = claudeEffortWord(effort.getAttribute('aria-label'))
+      const word = claudeEffortWord(effortPillText(effort))
       if (effort.dataset.claudeEffort !== word) effort.dataset.claudeEffort = word
       const paired = model?.nextElementSibling === effort
       if (paired !== effort.hasAttribute('data-claude-model-paired')) effort.toggleAttribute('data-claude-model-paired', paired)
     }
     for (const menu of doc.querySelectorAll("[role='menu'][data-state='open']")) {
       const by = menu.getAttribute('aria-labelledby')
-      if (model && by === model.id && !menu.hasAttribute('data-claude-model-menu')) {
+      if (isClaude() && model && by === model.id && !menu.hasAttribute('data-claude-model-menu')) {
         menu.dataset.claudeModelMenu = ''
         // (numbered below, on every pass)
         effortRow(menu)
@@ -18216,6 +21159,17 @@ function installClaudeModelPill({ document: doc = globalThis.document, window: w
         if ((effort && by === effort.id) || trigger?.closest('[data-claude-model-menu]')) menu.dataset.claudeEffortMenu = ''
       }
     }
+    syncModelMenuShown()
+  }
+  // Only this pass marks a model menu, so the flag is true whenever one exists:
+  // the key and pointer handlers skip their document-wide lookup without one.
+  let modelMenuShown = false
+  const syncModelMenuShown = () => {
+    const shown = Boolean(doc.querySelector('[data-claude-model-menu]'))
+    if (shown === modelMenuShown) return
+    modelMenuShown = shown
+    if (shown) doc.addEventListener('pointermove', onMove, true)
+    else doc.removeEventListener('pointermove', onMove, true)
   }
   const schedule = () => { if (!frame && !disposed) frame = win.requestAnimationFrame(place) }
   // Either half of the pill opens the model menu, as Claude's single pill does.
@@ -18240,8 +21194,9 @@ function installClaudeModelPill({ document: doc = globalThis.document, window: w
   }
   // 1-9 picks a model while the model menu is open.
   const onKey = event => {
+    if (!modelMenuShown || !/^[1-9]$/.test(event.key)) return
     const menu = doc.querySelector('[data-claude-model-menu]')
-    if (!menu || !/^[1-9]$/.test(event.key) || event.target?.closest?.('input')) return
+    if (!menu || !isClaude() || event.target?.closest?.('input')) return
     const item = menu.querySelector("[data-claude-model-key='" + event.key + "']")
     if (!item) return
     event.preventDefault()
@@ -18250,13 +21205,10 @@ function installClaudeModelPill({ document: doc = globalThis.document, window: w
   }
   // Batches only inside regions Hermes redraws all the time (xterm, thread, statusbar, editor, diffs)
   // never change what this places; they used to wake it many times a second.
-  const outside = records => records.some(record => { const node = record.target.nodeType === 1 ? record.target : record.target.parentElement; return !node?.closest(".xterm, [data-slot='thread'], [data-slot='statusbar'], .cm-editor, [data-claude-changes-diffs], [contenteditable='true'], textarea") })
-  const observer = new win.MutationObserver(records => { if (outside(records)) schedule() })
-  observer.observe(doc.body, { childList: true, subtree: true, attributes: true, attributeFilter: ['aria-label', 'data-state'] })
+  const observer = watchBodyOutsideRegions(win, doc, ".xterm, [data-slot='thread'], [data-slot='statusbar'], .cm-editor, [data-claude-changes-diffs], [contenteditable='true'], textarea", schedule, { childList: true, subtree: true, attributes: true, attributeFilter: ['aria-label', 'data-state'] })
   for (const type of ['pointerdown', 'mousedown', 'pointerup', 'mouseup', 'click']) doc.addEventListener(type, onPointer, true)
   doc.addEventListener('keydown', onKey, true)
   doc.addEventListener('keydown', onNav, true)
-  doc.addEventListener('pointermove', onMove, true)
   place()
   return () => {
     disposed = true
@@ -18422,16 +21374,45 @@ function claudeStackRecord(value) {
   if (typeof value === 'string') { try { value = JSON.parse(value) } catch { return {} } }
   return value && typeof value === 'object' ? value : {}
 }
+// What a call part says (its args, diff, category, failure), read once per
+// part and kept until Hermes gives it a new result, args or metadata: the
+// stacks are placed again every streamed frame.
+const CLAUDE_STACK_CALL_FACTS = new WeakMap()
+function claudeStackCallFacts(call) {
+  let facts = CLAUDE_STACK_CALL_FACTS.get(call)
+  const stale = !facts || facts.result !== call.result || facts.args !== call.args || facts.metadata !== call.toolResultMetadata
+    || facts.toolName !== call.toolName || facts.isError !== call.isError
+  if (stale) {
+    facts = { result: call.result, args: call.args, metadata: call.toolResultMetadata, toolName: call.toolName, isError: call.isError }
+    CLAUDE_STACK_CALL_FACTS.set(call, facts)
+  }
+  return facts
+}
 // The diff Hermes keeps for a file edit: in its result metadata, or in the
 // result itself (inlineDiffFromResult), without the terminal colours it was
 // printed with.
 function claudeStackDiff(call) {
+  const facts = claudeStackCallFacts(call)
+  facts.diff ??= claudeStackDiffOf(call)
+  return facts.diff
+}
+function claudeStackDiffOf(call) {
   for (const record of [claudeStackRecord(call.toolResultMetadata), claudeStackRecord(call.result)]) {
     for (const key of ['inline_diff', 'diff']) if (typeof record[key] === 'string' && record[key].trim()) return record[key].replace(/\u001b\[[0-9;]*m/g, '')
   }
   return ''
 }
+function claudeStackArgs(call) {
+  const facts = claudeStackCallFacts(call)
+  facts.argsRecord ??= claudeStackRecord(call.args)
+  return facts.argsRecord
+}
 function claudeStackCategory(call) {
+  const facts = claudeStackCallFacts(call)
+  facts.category ??= claudeStackCategoryOf(call)
+  return facts.category
+}
+function claudeStackCategoryOf(call) {
   switch (call.toolName) {
     case 'terminal': return 'bash'
     case 'execute_code': return 'code'
@@ -18439,7 +21420,7 @@ function claudeStackCategory(call) {
     case 'patch': case 'edit_file': return 'edit'
     // A write over an existing file is an edit, as Claude counts a Write that updated.
     case 'write_file': return /^-(?!--)/m.test(claudeStackDiff(call)) ? 'edit' : 'create'
-    case 'search_files': return claudeStackRecord(call.args).target === 'files' ? 'glob' : 'grep'
+    case 'search_files': return claudeStackArgs(call).target === 'files' ? 'glob' : 'grep'
     case 'list_files': return 'glob'
     case 'web_search': return 'web'
     case 'web_extract': return 'fetch'
@@ -18457,7 +21438,7 @@ function claudeToolStackClauses(calls) {
     const category = claudeStackCategory(call)
     // Claude tells the tools it has no words for last.
     if (!groups.has(category)) { groups.set(category, new Map()); if (category !== 'other') order.push(category) }
-    const args = claudeStackRecord(call.args)
+    const args = claudeStackArgs(call)
     const path = CLAUDE_STACK_FILE.has(category) && typeof args.path === 'string' ? args.path : ''
     if (CLAUDE_STACK_FILE.has(category)) { if (path) files.add(path); else unnamed = true }
     const urls = category === 'fetch' && Array.isArray(args.urls) && args.urls.length ? args.urls : null
@@ -18492,9 +21473,6 @@ function claudeToolStackClauses(calls) {
   if (clauses[0]) clauses[0] = { ...clauses[0], verb: clauses[0].verb.charAt(0).toUpperCase() + clauses[0].verb.slice(1) }
   return clauses
 }
-function claudeToolStackSummary(calls) {
-  return claudeToolStackClauses(calls).map(clause => clause.verb + ' ' + clause.meta).join(', ')
-}
 // The lines a run's file edits added and removed, as Claude's line counts them.
 function claudeToolStackDiffCounts(calls) {
   let added = 0, removed = 0
@@ -18511,6 +21489,11 @@ function claudeToolStackDiffCounts(calls) {
 // success wins over an error field left in the envelope. A command that exited
 // non-zero failed too, as Hermes shows it to the user (failedCallNeedsUser).
 function claudeToolCallFailed(call) {
+  const facts = claudeStackCallFacts(call)
+  facts.failed ??= claudeToolCallFailedOf(call)
+  return facts.failed
+}
+function claudeToolCallFailedOf(call) {
   let result = call.result
   if (typeof result === 'string') { try { result = JSON.parse(result) } catch { result = null } }
   if (!result || typeof result !== 'object') result = {}
@@ -18529,8 +21512,8 @@ function installClaudeToolStacks({ document: doc = globalThis.document, window: 
   if (!doc?.body || !win) return () => {}
   const OPEN_KEY = 'claude-chat-look.openToolStacks'
   let opened
-  try { opened = new Set(JSON.parse(win.localStorage.getItem(OPEN_KEY) || '[]')) } catch { opened = new Set() }
-  const saveOpened = () => { try { win.localStorage.setItem(OPEN_KEY, JSON.stringify([...opened].slice(-600))) } catch {} }
+  try { opened = new Set(JSON.parse(readSkinStoredText(win, OPEN_KEY) || '[]')) } catch { opened = new Set() }
+  const saveOpened = () => writeSkinStoredText(win, OPEN_KEY, JSON.stringify([...opened].slice(-600)))
   let frame = 0, disposed = false
   const isClaude = () => doc.documentElement.dataset.claudeChatLook === 'true'
   // Hermes opens tool rows by its own disclosure ids (the approval activity's
@@ -18585,17 +21568,90 @@ function installClaudeToolStacks({ document: doc = globalThis.document, window: 
     caret.setAttribute('aria-hidden', 'true')
     caret.className = 'codicon codicon-triangle-right'
     button.append(label, time, diff, caret)
-    button.addEventListener('click', () => {
+    button.addEventListener('click', event => {
+      // A named file opens in the Files card, as in Claude; with nothing to
+      // open it in, the press opens the line as any other.
+      const file = event.target.closest?.('[data-claude-tool-stack-file]')
+      if (file && claudeOpenFileInFiles(doc, win, file.title, toggleLine)) return
+      toggleLine()
+    })
+    function toggleLine() {
       // A stack is known by all of its calls: the first may not render after a
       // reload (a create's row), the others still find it.
       const ids = head.claudeStackIds || []
       if (ids.some(id => opened.has(id))) for (const id of ids) opened.delete(id)
       else for (const id of ids) opened.add(id)
       saveOpened()
-      placeIn(head.parentElement, plan(head.parentElement))
-    })
+      if (head.parentElement) placeIn(head.parentElement, plan(head.parentElement))
+    }
     head.append(button)
     return head
+  }
+  const todoItems = call => {
+    for (const source of [claudeStackRecord(call.result), claudeStackArgs(call)]) {
+      const list = Array.isArray(source.todos) ? source.todos : Array.isArray(source.items) ? source.items : null
+      if (!list) continue
+      const items = list.map(item => {
+        if (!item || typeof item !== 'object') return null
+        const text = String(item.content || item.text || item.title || item.subject || '').trim()
+        if (!text) return null
+        const raw = String(item.status || (item.completed ? 'completed' : 'pending')).toLowerCase()
+        const status = raw === 'in_progress' || raw === 'in-progress' || raw === 'running' ? 'in_progress'
+          : raw === 'completed' || raw === 'done' ? 'completed'
+          : raw === 'cancelled' || raw === 'canceled' ? 'cancelled'
+          : 'pending'
+        return { text, status }
+      }).filter(Boolean)
+      if (items.length) return items
+    }
+    return []
+  }
+  const todoIcon = status => {
+    const svg = doc.createElementNS('http://www.w3.org/2000/svg', 'svg')
+    svg.setAttribute('viewBox', '0 0 16 16')
+    svg.setAttribute('width', '16')
+    svg.setAttribute('height', '16')
+    svg.setAttribute('fill', 'none')
+    svg.setAttribute('stroke', 'currentColor')
+    svg.setAttribute('stroke-width', '1.5')
+    svg.setAttribute('stroke-linecap', 'round')
+    svg.setAttribute('stroke-linejoin', 'round')
+    svg.innerHTML = status === 'in_progress'
+      ? '<circle cx="8" cy="8" r="5.5" stroke-opacity="0.25"/><path d="M8 2.5A5.5 5.5 0 0 1 13.5 8"/>'
+      : status === 'completed'
+      ? '<circle cx="8" cy="8" r="5.5"/><path d="M5.75 8.25 7.25 9.75 10.5 6.5"/>'
+      : status === 'cancelled'
+      ? '<circle cx="8" cy="8" r="5.5"/><path d="M6 6l4 4M10 6l-4 4"/>'
+      : '<circle cx="8" cy="8" r="5.5" stroke-dasharray="2.5 2.5"/>'
+    return svg
+  }
+  const renderTodo = (content, todo) => {
+    let card = content.querySelector(':scope > [data-claude-todo-card]')
+    if (!todo) { card?.remove(); return }
+    if (!card) {
+      card = doc.createElement('div')
+      card.dataset.claudeTodoCard = ''
+      card.setAttribute('role', 'list')
+    }
+    if (card.nextElementSibling !== todo.anchor) todo.anchor.before(card)
+    const key = JSON.stringify(todo.items)
+    if (card.claudeTodoKey === key) return
+    card.claudeTodoKey = key
+    card.replaceChildren(...todo.items.map(item => {
+      const row = doc.createElement('div')
+      row.dataset.claudeTodoRow = ''
+      row.dataset.status = item.status
+      row.setAttribute('role', 'listitem')
+      const icon = doc.createElement('span')
+      icon.dataset.claudeTodoIcon = ''
+      icon.setAttribute('aria-hidden', 'true')
+      icon.append(todoIcon(item.status))
+      const text = doc.createElement('span')
+      text.dataset.claudeTodoText = ''
+      text.textContent = item.text
+      row.append(icon, text)
+      return row
+    }))
   }
   // A step is running while Hermes draws its live line or spinner.
   const LIVE = ".shimmer, [data-tool-ticker], .glyph-spinner, [aria-label='Running']"
@@ -18663,15 +21719,20 @@ function installClaudeToolStacks({ document: doc = globalThis.document, window: 
   // check after a write restyles and lays out the whole page, and one per text
   // block of every message cost about a second while Hermes drew a thread.
   const plan = content => {
-    if (!content?.isConnected || !isClaude()) return []
+    if (!content?.isConnected || !isClaude()) return { runs: [], todo: null }
     const runs = []
-    let blocks = []
+    let blocks = [], todo = null
     for (const child of content.children) {
-      if (child.hasAttribute('data-claude-tool-stack')) continue
+      if (child.hasAttribute('data-claude-tool-stack') || child.hasAttribute('data-claude-todo-card')) continue
       const tool = child.matches('[data-tool-group], [data-tool-row]')
-      // A run of calls Hermes draws nothing for (todo) neither counts nor parts the steps.
-      if (tool && !child.textContent.trim()) continue
       const calls = tool ? callsOf(child) : []
+      for (const call of calls) {
+        if (claudeStackCategory(call) !== 'todo') continue
+        const items = todoItems(call)
+        if (items.length) todo = { anchor: child, items }
+      }
+      // A run of calls Hermes draws nothing for (todo) neither counts nor parts the steps.
+      if (tool && (!child.textContent.trim() || (calls.length && calls.every(call => claudeStackCategory(call) === 'todo')))) continue
       if (calls.length && !calls.some(call => CLAUDE_STACK_KEEP.has(call.toolName))) { child.claudeStackCalls = calls; blocks.push(child); continue }
       // Hermes' own hidden parts (reasoning) don't part the steps; text and cards do.
       if (!blocks.length || !child.checkVisibility()) continue
@@ -18679,9 +21740,9 @@ function installClaudeToolStacks({ document: doc = globalThis.document, window: 
       blocks = []
     }
     runs.push(blocks)
-    return runs
+    return { runs, todo }
   }
-  const placeIn = (content, runs) => {
+  const placeIn = (content, { runs, todo }) => {
     if (!content?.isConnected) return
     const kept = new Set()
     const gather = members => {
@@ -18699,7 +21760,7 @@ function installClaudeToolStacks({ document: doc = globalThis.document, window: 
       }
       head.dataset.claudeToolStack = ids[0]
       head.claudeStackIds = ids
-      const live = members.findLast(member => member.querySelector(LIVE))
+      const live = members.findLast(member => member.querySelector(localizedLabels(LIVE)))
       render(head, calls, live, live === members.at(-1))
       if (head.firstElementChild.getAttribute('aria-expanded') !== String(open)) head.firstElementChild.setAttribute('aria-expanded', String(open))
       kept.add(head)
@@ -18718,6 +21779,7 @@ function installClaudeToolStacks({ document: doc = globalThis.document, window: 
     for (const run of runs) gather(run)
     for (const head of content.querySelectorAll(':scope > [data-claude-tool-stack]')) if (!kept.has(head)) head.remove()
     for (const member of content.querySelectorAll(':scope > [data-claude-stack]')) if (!kept.has(member)) unmark(member)
+    renderTodo(content, todo)
   }
   const CONTENT = "[data-slot='aui_assistant-message-content']"
   const WATCHED = CONTENT + ", [data-slot='tool-approval-card']"
@@ -18734,13 +21796,13 @@ function installClaudeToolStacks({ document: doc = globalThis.document, window: 
     if (revealed.size) everything = true
     const contents = everything ? doc.querySelectorAll(CONTENT) : [...dirty]
     if (everything && !isClaude()) {
-      for (const head of doc.querySelectorAll('[data-claude-tool-stack]')) head.remove()
+      for (const head of doc.querySelectorAll('[data-claude-tool-stack], [data-claude-todo-card]')) head.remove()
       for (const member of doc.querySelectorAll('[data-claude-stack]')) unmark(member)
     }
     everything = false
     dirty.clear()
     const plans = [...contents].map(content => [content, plan(content)])
-    for (const [content, runs] of plans) placeIn(content, runs)
+    for (const [content, planned] of plans) placeIn(content, planned)
     revealed.clear()
   }
   const schedule = () => { if (!frame && !disposed) frame = win.requestAnimationFrame(place) }
@@ -18748,7 +21810,7 @@ function installClaudeToolStacks({ document: doc = globalThis.document, window: 
   // leaves alone; the press that asks for it is reason enough to look.
   const onReveal = event => { if (event.target?.closest?.('[data-approval-activity]')) schedule() }
   doc.addEventListener('click', onReveal)
-  const IGNORED = ".xterm, [data-slot='statusbar'], [data-radix-popper-content-wrapper], .cm-editor, [data-claude-changes-diffs], [contenteditable='true'], textarea, [data-claude-tool-stack]"
+  const IGNORED = ".xterm, [data-slot='statusbar'], [data-radix-popper-content-wrapper], .cm-editor, [data-claude-changes-diffs], [contenteditable='true'], textarea, [data-claude-tool-stack], [data-claude-todo-card]"
   const observer = new win.MutationObserver(records => {
     let changed = false
     for (const record of records) {
@@ -18773,7 +21835,7 @@ function installClaudeToolStacks({ document: doc = globalThis.document, window: 
     themeObserver.disconnect()
     doc.removeEventListener('click', onReveal)
     if (frame) win.cancelAnimationFrame(frame)
-    for (const head of doc.querySelectorAll('[data-claude-tool-stack]')) head.remove()
+    for (const head of doc.querySelectorAll('[data-claude-tool-stack], [data-claude-todo-card]')) head.remove()
     for (const member of doc.querySelectorAll('[data-claude-stack]')) unmark(member)
   }
 }
@@ -18784,7 +21846,7 @@ function installClaudeToolPayload({ document: doc = globalThis.document, window:
   const isClaude = () => doc.documentElement.dataset.claudeChatLook === 'true'
   // Claude's opened step: the call in a well with a copy action at its right,
   // then "Exit code N" if it ran, then the output. No label over the well.
-  const render = (pre, data) => {
+  const render = data => {
     const view = doc.createElement('div')
     view.dataset.claudePayload = ''
     view.setAttribute('aria-label', data.label)
@@ -18846,7 +21908,9 @@ function installClaudeToolPayload({ document: doc = globalThis.document, window:
   // (through Hermes' own toggle, which keeps the choice), then leaves it to the user.
   const FOLDED_KEY = 'claude-chat-look.foldedFileEdits'
   const store = key => { try { return JSON.parse(win.localStorage.getItem(key) || 'null') } catch { return null } }
-  const folded = new Set(Array.isArray(store(FOLDED_KEY)) ? store(FOLDED_KEY) : [])
+  let savedFolded = null
+  try { savedFolded = JSON.parse(readSkinStoredText(win, FOLDED_KEY) || 'null') } catch { savedFolded = null }
+  const folded = new Set(Array.isArray(savedFolded) ? savedFolded : [])
   // The call a row draws, from its ToolEntry's props.
   const partOf = row => {
     const key = Object.keys(row).find(name => name.startsWith('__reactFiber$'))
@@ -18857,21 +21921,47 @@ function installClaudeToolPayload({ document: doc = globalThis.document, window:
     const id = partOf(row)?.toolCallId
     if (!id || folded.has(id)) return
     folded.add(id)
-    try { win.localStorage.setItem(FOLDED_KEY, JSON.stringify([...folded].slice(-500))) } catch {}
+    writeSkinStoredText(win, FOLDED_KEY, JSON.stringify([...folded].slice(-500)))
     const toggled = Object.keys(store('hermes.desktop.toolDisclosure.v1') || {}).some(name => name.startsWith('tool-entry:') && name.endsWith(':tool:' + id))
     if (!toggled) row.firstElementChild?.querySelector('button[aria-expanded]')?.click()
   }
+  // Hermes' technical payload disclosure, in any language: the toggle one
+  // level inside the row's body (beside a file edit's diff); its English
+  // words as a fallback.
+  const payloadToggle = row => {
+    const structural = row.children[1]?.querySelector(":scope > :not([data-slot='file-diff-panel']) > button[aria-expanded]")
+    if (structural) return structural
+    const header = row.querySelector('button[aria-expanded]')
+    // (Hermes writes "Tool payload" in English in every language.)
+    return [...row.querySelectorAll('button[aria-expanded]')].find(button => button !== header && /payload/i.test(button.textContent)) ?? null
+  }
+  const ROW = '[data-tool-row]'
+  const dirtyRows = new Set()
+  let everyRow = true
   const place = () => {
     frame = 0
     if (disposed) return
+    const scanEveryRow = everyRow
+    const scannedRows = [...dirtyRows]
+    everyRow = false
+    dirtyRows.clear()
+    const withinRows = selector => {
+      if (scanEveryRow) return [...doc.querySelectorAll(selector)]
+      const found = new Set()
+      for (const row of scannedRows) {
+        if (!row.isConnected) continue
+        if (row.matches(selector)) found.add(row)
+        for (const node of row.querySelectorAll(selector)) found.add(node)
+      }
+      return [...found]
+    }
     const claude = isClaude()
     // A closed row folds its payload again; reopening unfolds it once more.
-    for (const row of doc.querySelectorAll('[data-claude-payload-opened]:not([data-tool-open])')) row.removeAttribute('data-claude-payload-opened')
-    if (!claude) for (const el of doc.querySelectorAll('[data-claude-payload-skip]')) el.removeAttribute('data-claude-payload-skip')
-    for (const row of doc.querySelectorAll('[data-tool-row][data-tool-open]')) {
-      if (!claude) continue
+    for (const row of withinRows('[data-claude-payload-opened]:not([data-tool-open])')) row.removeAttribute('data-claude-payload-opened')
+    if (!claude) for (const el of withinRows('[data-claude-payload-skip]')) el.removeAttribute('data-claude-payload-skip')
+    if (claude) for (const row of withinRows('[data-tool-row][data-tool-open]')) {
       // Technical mode folds the payload; Claude shows the call at once.
-      const toggle = [...row.querySelectorAll('button[aria-expanded]')].find(b => b !== row.querySelector('button[aria-expanded]') && /payload/i.test(b.textContent))
+      const toggle = payloadToggle(row)
       // A file edit reads as Claude's: its diff alone, without the call and the raw result.
       if (row.hasAttribute('data-file-edit')) { toggle?.parentElement?.setAttribute('data-claude-payload-skip', ''); foldOnce(row); continue }
       if (toggle && toggle.getAttribute('aria-expanded') === 'false' && !row.hasAttribute('data-claude-payload-opened')) {
@@ -18881,16 +21971,16 @@ function installClaudeToolPayload({ document: doc = globalThis.document, window:
     }
     // A shell or code step in Hermes' default view: the same Claude step,
     // read from the call itself, in place of Hermes' whole body.
-    for (const host of doc.querySelectorAll("[data-claude-payload-host='product']")) {
+    for (const host of withinRows("[data-claude-payload-host='product']")) {
       const row = host.closest('[data-tool-row]')
       if (claude && row?.hasAttribute('data-tool-open') && row.children[1] === host) continue
       host.querySelector(':scope > [data-claude-payload]')?.remove()
       host.removeAttribute('data-claude-payload-host')
     }
-    if (claude) for (const row of doc.querySelectorAll('[data-tool-row][data-tool-open]:not([data-file-edit])')) {
+    if (claude) for (const row of withinRows('[data-tool-row][data-tool-open]:not([data-file-edit])')) {
       const host = row.children[1]
       // Technical mode has its payload toggle; that view is drawn below.
-      if (!host || [...host.querySelectorAll('button[aria-expanded]')].some(b => /payload/i.test(b.textContent))) continue
+      if (!host || payloadToggle(row)) continue
       // Hermes hands a changed call over as new values: the same tool, args
       // and result draw the same step, so a long output is not parsed again.
       const part = partOf(row), from = [part?.toolName, part?.args, part?.result]
@@ -18900,7 +21990,7 @@ function installClaudeToolPayload({ document: doc = globalThis.document, window:
       if (!data) continue
       const key = JSON.stringify(data)
       if (existing?.claudeKey === key) { existing.claudeFrom = from; continue }
-      const view = render(null, data)
+      const view = render(data)
       view.claudeKey = key
       view.claudeFrom = from
       if (existing) existing.replaceWith(view)
@@ -18909,7 +21999,7 @@ function installClaudeToolPayload({ document: doc = globalThis.document, window:
     }
     // Claude numbers a file edit's lines. Hermes' card leaves the gutter off;
     // the numbers come from the diff it was handed (its panel's props).
-    for (const panel of doc.querySelectorAll("[data-tool-row][data-file-edit] [data-slot='file-diff-panel']")) {
+    for (const panel of withinRows("[data-tool-row][data-file-edit] [data-slot='file-diff-panel']")) {
       const rows = panel.querySelectorAll("span[class*='border-l-2']")
       if (!claude || !rows.length) { if (panel.hasAttribute('data-claude-diff-numbered')) { panel.removeAttribute('data-claude-diff-numbered'); for (const row of rows) row.removeAttribute('data-claude-ln') } continue }
       if (panel.hasAttribute('data-claude-diff-numbered') && [...rows].every(row => row.hasAttribute('data-claude-ln'))) continue
@@ -18922,7 +22012,7 @@ function installClaudeToolPayload({ document: doc = globalThis.document, window:
       panel.setAttribute('data-claude-diff-numbered', '')
       panel.style.setProperty('--cs-ln-width', Math.max(2, String(Math.max(0, ...numbers.filter(Number))).length) + 'ch')
     }
-    for (const pre of doc.querySelectorAll('[data-tool-row][data-tool-open]:not([data-file-edit]) pre:not([data-claude-payload-code], [data-claude-payload-out])')) {
+    for (const pre of withinRows('[data-tool-row][data-tool-open]:not([data-file-edit]) pre:not([data-claude-payload-code], [data-claude-payload-out])')) {
       const host = pre.parentElement
       if (host.dataset.claudePayloadHost === 'product') continue
       const text = pre.textContent
@@ -18931,7 +22021,7 @@ function installClaudeToolPayload({ document: doc = globalThis.document, window:
       if (existing && existing.dataset.len === String(text.length)) continue
       const data = claudeToolPayload(text)
       if (!data) continue
-      const view = render(pre, data)
+      const view = render(data)
       view.dataset.len = String(text.length)
       if (existing) existing.replaceWith(view)
       else pre.after(view)
@@ -18941,18 +22031,34 @@ function installClaudeToolPayload({ document: doc = globalThis.document, window:
     }
   }
   const schedule = () => { if (!frame && !disposed) frame = win.requestAnimationFrame(place) }
-  // All it places lives in tool rows: only a batch in one, or bringing or
-  // taking one, wakes it (streamed prose did, every frame). Regions Hermes
-  // redraws all the time (xterm, statusbar, popper, editor, diffs) stay out.
-  const ROW = '[data-tool-row]'
-  const touches = records => records.some(record => {
-    const node = record.target.nodeType === 1 ? record.target : record.target.parentElement
-    return node && !node.closest(".xterm, [data-slot='statusbar'], [data-radix-popper-content-wrapper], .cm-editor, [data-claude-changes-diffs], [contenteditable='true'], textarea")
-      && (node.closest(ROW) || [...record.addedNodes, ...record.removedNodes].some(added => added.nodeType === 1 && (added.matches(ROW) || added.querySelector(ROW))))
-  })
-  const observer = new win.MutationObserver(records => { if (touches(records)) schedule() })
-  observer.observe(doc.body, { childList: true, subtree: true, characterData: true })
-  const themeObserver = new win.MutationObserver(schedule)
+  // All it places lives in tool rows: only a batch in one wakes it, and only
+  // that row (and the rows around it) is looked at again; bringing or taking
+  // a row looks at all of them. Regions Hermes redraws all the time (xterm,
+  // statusbar, popper, editor, diffs) and the skin's own views stay out.
+  const IGNORED_REGIONS = ".xterm, [data-slot='statusbar'], [data-radix-popper-content-wrapper], .cm-editor, [data-claude-changes-diffs], [contenteditable='true'], textarea"
+  const isOwnView = node => node.nodeType === 1 && node.matches('[data-claude-payload]')
+  const bringsOrTakesRow = changedNodes => changedNodes.some(node => node.nodeType === 1 && (node.matches(ROW) || node.querySelector(ROW)))
+  const markRowAndOuterRows = row => {
+    for (let current = row; current; current = current.parentElement?.closest(ROW)) dirtyRows.add(current)
+  }
+  const collectChangedRows = records => {
+    let changed = false
+    for (const record of records) {
+      const node = record.target.nodeType === 1 ? record.target : record.target.parentElement
+      if (!node || node.closest(IGNORED_REGIONS)) continue
+      const changedNodes = [...record.addedNodes, ...record.removedNodes]
+      if (changedNodes.length && changedNodes.every(isOwnView)) continue
+      const row = node.closest(ROW)
+      if (bringsOrTakesRow(changedNodes)) everyRow = true
+      else if (row) markRowAndOuterRows(row)
+      else continue
+      changed = true
+    }
+    return changed
+  }
+  const observer = new win.MutationObserver(records => { if (collectChangedRows(records)) schedule() })
+  observer.observe(doc.body, { childList: true, subtree: true, characterData: true, attributes: true, attributeFilter: ['data-tool-open'] })
+  const themeObserver = new win.MutationObserver(() => { everyRow = true; schedule() })
   themeObserver.observe(doc.documentElement, { attributes: true, attributeFilter: ['data-hermes-theme', 'data-claude-chat-look'] })
   place()
   return () => {
@@ -18986,6 +22092,21 @@ function claudeFocusedUsage(api) {
     const usage = api?.state?.focusedUsage?.get?.()
     return usage && typeof usage.context_percent === 'number' ? usage : null
   } catch { return null }
+}
+
+// The context figures Hermes' statusbar gauge shows, shared by the ring and
+// session details so both read the same: the breakdown's window when it knows
+// one; else its categories over the model's window (an estimate, for a session
+// with no resident agent); else the streamed usage.
+function claudeContextReading(current, breakdown, modelWindow) {
+  const reading = breakdown?.context_max > 0 ? breakdown : current || {}
+  const usage = { ...current, context_estimated: reading.context_estimated, context_max: reading.context_max, context_percent: reading.context_percent, context_used: reading.context_used }
+  const categories = breakdown?.categories || []
+  if (!(breakdown?.context_max > 0) && categories.length && modelWindow > 0) {
+    const measured = categories.reduce((sum, category) => sum + (category.tokens || 0), 0)
+    Object.assign(usage, { context_estimated: true, context_max: modelWindow, context_used: measured, context_percent: measured / modelWindow * 100 })
+  }
+  return usage
 }
 
 // Token counts as Hermes writes them (compactNumber): one decimal, none when
@@ -19029,10 +22150,10 @@ function claudeUsageRows(doc, rows) {
 // above the button, a bold title and a quiet line under it. Hermes' own
 // bubble for these triggers is hidden while ours shows.
 const CLAUDE_VOICE_TIPS = {
-  'Voice dictation': ['Voice dictation', 'Click to dictate into your message'],
-  'Stop dictation': ['Stop dictation', 'Click to stop and transcribe'],
-  'Start voice conversation': ['Start voice conversation', null],
-  'Voice chat engine': ['Voice chat engine', 'Choose how voice conversations run']
+  'Voice dictation': ['voice-dictation', 'voice-dictation-hint'],
+  'Stop dictation': ['voice-stop-dictation', 'voice-stop-hint'],
+  'Start voice conversation': ['voice-start', null],
+  'Voice chat engine': ['voice-engine', 'voice-engine-hint']
 }
 
 function installClaudeVoiceTips({ document: doc = globalThis.document, window: win = globalThis.window } = {}) {
@@ -19061,14 +22182,16 @@ function installClaudeVoiceTips({ document: doc = globalThis.document, window: w
   }
   const show = button => {
     if (!button.isConnected || button.disabled) return
-    const [title, fixed] = button.hasAttribute('data-claude-context-ring') ? ['Context window', button.dataset.claudeTip || '0% used'] : CLAUDE_VOICE_TIPS[button.getAttribute('aria-label')] || []
-    if (!title) return
-    let sub = fixed
+    const [titleKey, subKey] = button.hasAttribute('data-claude-context-ring') ? ['context-window', null] : CLAUDE_VOICE_TIPS[englishHermesLabel(button.getAttribute('aria-label'))] || []
+    if (!titleKey) return
+    const title = skinText(titleKey)
+    let sub = subKey ? skinText(subKey) : null
+    if (titleKey === 'context-window') sub = button.dataset.claudeTip || skinText('context-used', 0)
     if (!sub) {
       // The engine Hermes names in its own tooltip ("… — speech-to-text").
       const id = button.getAttribute('aria-describedby')
       const engine = (id && doc.getElementById(id)?.textContent.split('—')[1]?.trim()) || ''
-      sub = engine ? 'Talk with Hermes · ' + engine : 'Talk with Hermes out loud'
+      sub = engine ? skinText('voice-talk-engine', engine) : skinText('voice-talk')
     }
     if (!tip) {
       tip = doc.createElement('div')
@@ -19087,11 +22210,10 @@ function installClaudeVoiceTips({ document: doc = globalThis.document, window: w
   const place = button => {
     if (!tip || tip.hidden) return
     const box = button.getBoundingClientRect()
-    const width0 = tip.offsetWidth, height0 = tip.offsetHeight
     let top = box.top
     // (Hermes portals that column into the body as an open fan-menu.)
     const fanned = button.closest("[data-slot='fan-menu-anchor']") ? doc.querySelectorAll("[data-slot='fan-menu'][data-state='open'] button")
-      : button.matches("[aria-label='Start voice conversation']") ? doc.querySelectorAll("[role='menu'][aria-labelledby='" + (button.closest('[data-claude-has~=child-start-voice]')?.querySelector("button[aria-label='Voice chat engine']")?.id || '-') + "']") : []
+      : button.matches(localizedLabels("[aria-label='Start voice conversation']")) ? doc.querySelectorAll("[role='menu'][aria-labelledby='" + (button.closest('[data-claude-has~=child-start-voice]')?.querySelector(localizedLabels("button[aria-label='Voice chat engine']"))?.id || '-') + "']") : []
     for (const node of fanned) {
       const rect = node.getBoundingClientRect()
       if (rect.height > 0 && rect.top < top && node.checkVisibility({ opacityProperty: true, visibilityProperty: true })) top = rect.top
@@ -19103,7 +22225,8 @@ function installClaudeVoiceTips({ document: doc = globalThis.document, window: w
     if (tip.style.top !== y) tip.style.top = y
   }
   const onOver = event => {
-    const button = event.target?.closest?.(selector)
+    if (doc.documentElement.dataset.claudeChatLook !== 'true') { if (current) hide(); return }
+    const button = event.target?.closest?.(localizedLabels(selector))
     if (!button) { if (current && !current.contains(event.target)) hide(); return }
     if (button === current) return
     hide()
@@ -19118,9 +22241,12 @@ function installClaudeVoiceTips({ document: doc = globalThis.document, window: w
   doc.addEventListener('pointerout', onAway, true)
   doc.addEventListener('pointerdown', onAway, true)
   win.addEventListener('blur', hide)
+  // A card shown across a language switch goes; the next hover writes it anew.
+  const stopLanguage = onSkinLanguageChange(win, hide)
   return () => {
     hide()
     tip?.remove()
+    stopLanguage()
     doc.removeEventListener('pointerover', onOver, true)
     doc.removeEventListener('pointerout', onAway, true)
     doc.removeEventListener('pointerdown', onAway, true)
@@ -19164,22 +22290,28 @@ function installClaudeHeaderTips({ document: doc = globalThis.document, window: 
     if (current && stashed !== null && !current.hasAttribute('title')) current.setAttribute('title', stashed)
     stashed = null
   }
+  const tipId = 'claude-header-tip'
   const hide = () => {
     win.clearTimeout(timer)
     restore()
+    if (current?.getAttribute('aria-describedby') === tipId) current.removeAttribute('aria-describedby')
     current = null
     if (tip && !tip.hidden) { tip.hidden = true; lastShown = win.performance.now() }
   }
   const show = button => {
-    if (!button.isConnected) return
+    // (A button whose menu is open shows the menu, not its tip.)
+    if (!button.isConnected || button.getAttribute('aria-expanded') === 'true') return
     const label = tipText(button)
     if (!label) return
     if (!tip) {
       tip = doc.createElement('div')
+      tip.id = tipId
       tip.setAttribute('data-claude-header-tip', '')
       tip.setAttribute('role', 'tooltip')
       doc.body.append(tip)
     }
+    // The skin took the title away, so the tip is what a screen reader hears.
+    if (!button.hasAttribute('aria-describedby')) button.setAttribute('aria-describedby', tipId)
     tip.toggleAttribute('data-claude-tip-wrap', button.hasAttribute('data-claude-title-rename') || button.hasAttribute('data-claude-title-chevron'))
     tip.replaceChildren(doc.createTextNode(label))
     const note = button.getAttribute('data-claude-tip-note')
@@ -19202,8 +22334,12 @@ function installClaudeHeaderTips({ document: doc = globalThis.document, window: 
     tip.style.top = Math.round(below ? box.bottom + 4 : box.top - height - 4) + 'px'
   }
   const onOver = event => {
+    if (doc.documentElement.dataset.claudeChatLook !== 'true') { if (current) hide(); return }
     const button = event.target?.closest?.(selector)
     if (!button) { if (current && !current.contains(event.target)) hide(); return }
+    begin(button)
+  }
+  const begin = button => {
     if (button === current) return
     hide()
     current = button
@@ -19215,9 +22351,21 @@ function installClaudeHeaderTips({ document: doc = globalThis.document, window: 
     timer = win.setTimeout(() => { if (current === button) show(button) }, 300)
   }
   const onAway = event => { if (current && (event.type !== 'pointerout' || !current.contains(event.relatedTarget))) hide() }
+  // Keyboard focus shows the tip too (a click's focus does not).
+  const onFocusIn = event => {
+    if (doc.documentElement.dataset.claudeChatLook !== 'true') return
+    const button = event.target?.closest?.(selector)
+    if (button && event.target.matches(':focus-visible')) begin(button)
+  }
+  const onFocusOut = event => { if (current && current.contains(event.target) && !current.contains(event.relatedTarget)) hide() }
+  // Escape only closes the tip; the key still reaches whoever handles it.
+  const onKeyDown = event => { if (event.key === 'Escape' && current) hide() }
   doc.addEventListener('pointerover', onOver, true)
   doc.addEventListener('pointerout', onAway, true)
   doc.addEventListener('pointerdown', onAway, true)
+  doc.addEventListener('focusin', onFocusIn, true)
+  doc.addEventListener('focusout', onFocusOut, true)
+  doc.addEventListener('keydown', onKeyDown, true)
   win.addEventListener('blur', hide)
   return () => {
     hide()
@@ -19225,6 +22373,9 @@ function installClaudeHeaderTips({ document: doc = globalThis.document, window: 
     doc.removeEventListener('pointerover', onOver, true)
     doc.removeEventListener('pointerout', onAway, true)
     doc.removeEventListener('pointerdown', onAway, true)
+    doc.removeEventListener('focusin', onFocusIn, true)
+    doc.removeEventListener('focusout', onFocusOut, true)
+    doc.removeEventListener('keydown', onKeyDown, true)
     win.removeEventListener('blur', hide)
   }
 }
@@ -19236,10 +22387,9 @@ function installClaudeHeaderTips({ document: doc = globalThis.document, window: 
 function installClaudeSidebarHistory({ document: doc = globalThis.document, window: win = globalThis.window } = {}) {
   let group = null, frame = 0, disposed = false
   const nav = win.navigation
-  const arrow = (dir, label) => {
+  const arrow = dir => {
     const element = doc.createElement('button')
     element.type = 'button'
-    element.setAttribute('aria-label', label)
     element.dataset.claudeHistory = dir
     const svg = doc.createElementNS('http://www.w3.org/2000/svg', 'svg')
     svg.setAttribute('viewBox', '0 0 16 16')
@@ -19267,7 +22417,7 @@ function installClaudeSidebarHistory({ document: doc = globalThis.document, wind
     if (!group) {
       group = doc.createElement('span')
       group.dataset.claudeSidebarHistory = ''
-      group.append(arrow('back', 'Back'), arrow('forward', 'Forward'))
+      group.append(arrow('back'), arrow('forward'))
     }
     if (group.parentElement !== strip) strip.append(group)
     // (Without the Navigation API both stay on.)
@@ -19275,11 +22425,12 @@ function installClaudeSidebarHistory({ document: doc = globalThis.document, wind
     const canBack = nav ? Boolean(nav.canGoBack) : true, canForward = nav ? Boolean(nav.canGoForward) : true
     if (back.disabled === canBack) back.disabled = !canBack
     if (forward.disabled === canForward) forward.disabled = !canForward
+    setAttributeIfChanged(back, 'aria-label', skinText('Back'))
+    setAttributeIfChanged(forward, 'aria-label', skinText('Forward'))
   }
   const schedule = () => { if (!frame && !disposed) frame = win.requestAnimationFrame(place) }
-  const outside = records => records.some(record => { const node = record.target.nodeType === 1 ? record.target : record.target.parentElement; return !node?.closest(".xterm, [data-slot='thread'], [data-slot='statusbar'], [data-radix-popper-content-wrapper], .cm-editor, [data-claude-changes-diffs], [contenteditable='true'], textarea") })
-  const observer = new win.MutationObserver(records => { if (outside(records)) schedule() })
-  observer.observe(doc.body, { childList: true, subtree: true })
+  const observer = watchBodyOutsideRegions(win, doc, ".xterm, [data-slot='thread'], [data-slot='statusbar'], [data-radix-popper-content-wrapper], .cm-editor, [data-claude-changes-diffs], [contenteditable='true'], textarea", schedule)
+  const stopLanguage = onSkinLanguageChange(win, schedule)
   // Claude's keys for the arrows: Alt+Left / Alt+Right (Cmd+[ / Cmd+] on a
   // Mac), outside text fields and terminals, unless the user bound that chord
   // to a Hermes action.
@@ -19312,38 +22463,8 @@ function installClaudeSidebarHistory({ document: doc = globalThis.document, wind
     win.removeEventListener('keydown', onKey, true)
     nav?.removeEventListener?.('currententrychange', schedule)
     win.removeEventListener('popstate', schedule)
+    stopLanguage()
     group?.remove()
-  }
-}
-
-// While the window is in the
-// background its controls go to a faint, colourless ink
-// (data-claude-window-inactive). The mark lives only in the
-// Claude look.
-function installClaudeTitlebarState({ document: doc = globalThis.document, window: win = globalThis.window } = {}) {
-  if (!doc?.documentElement || !win) return () => {}
-  const root = doc.documentElement
-  let disposed = false, focusTimer = 0
-  const isClaude = () => root.getAttribute('data-claude-chat-look') === 'true'
-  const mark = (name, on) => { on = on && isClaude() && !disposed; if (root.hasAttribute(name) !== on) root.toggleAttribute(name, on) }
-  // (Focus moving into a frame of the page blurs the window but keeps the
-  // document focused: that is still the active window.)
-  const syncFocus = () => { focusTimer = 0; mark('data-claude-window-inactive', !doc.hasFocus()) }
-  const onBlur = () => { if (!focusTimer) focusTimer = win.setTimeout(syncFocus, 0) }
-  const onFocus = () => mark('data-claude-window-inactive', false)
-  const onLook = () => { if (!isClaude()) mark('data-claude-window-inactive', false); else syncFocus() }
-  const lookObserver = new win.MutationObserver(onLook)
-  lookObserver.observe(root, { attributes: true, attributeFilter: ['data-claude-chat-look'] })
-  win.addEventListener('blur', onBlur)
-  win.addEventListener('focus', onFocus)
-  syncFocus()
-  return () => {
-    disposed = true
-    lookObserver.disconnect()
-    win.clearTimeout(focusTimer)
-    win.removeEventListener('blur', onBlur)
-    win.removeEventListener('focus', onFocus)
-    root.removeAttribute('data-claude-window-inactive')
   }
 }
 
@@ -19423,8 +22544,7 @@ function installClaudeSidebarPeek({ document: doc = globalThis.document, window:
     // window controls: its header row drops below them. Hermes re-measures
     // its title-bar reservations only on a resize, and a swap moves the
     // columns without one, so it is asked to measure again.
-    const box = shell && !railed() ? shell.getBoundingClientRect() : null
-    const flipped = Boolean(box?.width) && box.left > 1
+    const flipped = Boolean(shell) && !folded() && onRight()
     if (root.hasAttribute('data-claude-sidebar-flipped') !== flipped) {
       root.toggleAttribute('data-claude-sidebar-flipped', flipped)
       remeasure()
@@ -19439,9 +22559,18 @@ function installClaudeSidebarPeek({ document: doc = globalThis.document, window:
   const isFolded = () => Boolean(shell) && folded()
   // Left side only: flipped, the sidebar's toggle stays a plain toggle.
   // (By tree order: a hidden column has no box.)
+  const isRtl = () => root.dir === 'rtl'
   const onLeft = () => {
     const main = doc.querySelector("[data-tree-group='grp-main']")
-    return Boolean(shell && main) && Boolean(shell.compareDocumentPosition(main) & win.Node.DOCUMENT_POSITION_FOLLOWING)
+    if (!shell || !main) return false
+    const before = Boolean(shell.compareDocumentPosition(main) & win.Node.DOCUMENT_POSITION_FOLLOWING)
+    return isRtl() ? !before : before
+  }
+  const onRight = () => {
+    const main = doc.querySelector("[data-tree-group='grp-main']")
+    if (!shell || !main) return false
+    const after = Boolean(main.compareDocumentPosition(shell) & win.Node.DOCUMENT_POSITION_FOLLOWING)
+    return isRtl() ? !after : after
   }
   const onEnter = () => {
     overToggle = true
@@ -19538,13 +22667,14 @@ function installClaudeSidebarPeek({ document: doc = globalThis.document, window:
     setPeek(false)
   }
   doc.addEventListener('click', onClick, true)
-  const outside = records => records.some(record => { const node = record.target.nodeType === 1 ? record.target : record.target.parentElement; return !node?.closest(".xterm, [data-slot='thread'], [data-slot='statusbar'], .cm-editor, [data-claude-changes-diffs], [contenteditable='true'], textarea") })
-  const observer = new win.MutationObserver(records => { if (outside(records)) schedule() })
-  observer.observe(doc.body, { childList: true, subtree: true })
+  const observer = watchBodyOutsideRegions(win, doc, ".xterm, [data-slot='thread'], [data-slot='statusbar'], .cm-editor, [data-claude-changes-diffs], [contenteditable='true'], textarea", schedule)
+  const dirObserver = new win.MutationObserver(schedule)
+  dirObserver.observe(root, { attributes: true, attributeFilter: ['dir', 'lang'] })
   place()
   return () => {
     disposed = true
     observer.disconnect()
+    dirObserver.disconnect()
     shellObserver.disconnect()
     doc.removeEventListener('click', onClick, true)
     doc.removeEventListener('pointermove', onEdge, { capture: true })
@@ -19606,7 +22736,7 @@ function installClaudeSidebarScrollFade({ document: doc = globalThis.document, w
 function installClaudeVoiceEngineHover({ document: doc = globalThis.document, window: win = globalThis.window } = {}) {
   const PAIR = "[data-slot='composer-root'] span[data-claude-has~='child-start-voice']"
   let pair = null, openTimer = 0, closeTimer = 0
-  const chevron = () => pair?.querySelector("button[aria-label='Voice chat engine']")
+  const chevron = () => pair?.querySelector(localizedLabels("button[aria-label='Voice chat engine']"))
   // By id, only while open: an attribute selector walked the whole page on every pointerover.
   const menu = () => { const c = chevron(); return c?.getAttribute('aria-expanded') === 'true' ? doc.getElementById(c.getAttribute('aria-controls')) : null }
   const press = target => target.dispatchEvent(new win.PointerEvent('pointerdown', { bubbles: true, cancelable: true, button: 0, pointerType: 'mouse', isPrimary: true }))
@@ -19621,6 +22751,7 @@ function installClaudeVoiceEngineHover({ document: doc = globalThis.document, wi
     if (menu()) press(doc.body)
   }
   const onOver = event => {
+    if (doc.documentElement.dataset.claudeChatLook !== 'true') return
     const hit = event.target?.closest?.(PAIR)
     const inMenu = Boolean(menu()?.contains(event.target))
     if (hit || inMenu) {
@@ -19664,9 +22795,23 @@ function installClaudeToastEscape({ document: doc = globalThis.document } = {}) 
 function installClaudeComposerBox({ document: doc = globalThis.document, window: win = globalThis.window } = {}) {
   let fade = null, box = null, row = null, disposed = false
   const setVar = (node, name, value) => { if (node.style.getPropertyValue(name) !== value) node.style.setProperty(name, value) }
+  const syncBash = () => {
+    if (disposed) return
+    const surface = fade?.closest?.("[data-slot='composer-surface']") || doc.querySelector("[data-slot='composer-surface']")
+    if (!surface) return
+    const editor = surface.querySelector("[data-slot='composer-rich-input'], textarea")
+    const text = editor ? ('value' in editor ? String(editor.value) : String(editor.textContent || '')) : ''
+    if (text.trimStart().startsWith('!')) surface.setAttribute('data-claude-bash-mode', 'true')
+    else surface.removeAttribute('data-claude-bash-mode')
+  }
   const measure = () => {
-    if (disposed || !fade) return
-    if (box) setVar(fade, '--cs-composer-height', (Math.round(box.getBoundingClientRect().height * 100) / 100) + 'px')
+    if (disposed) return
+    const boxRect = box?.getBoundingClientRect()
+    // Toasts rise above the composer, however high it sits (the toast rule reads this).
+    if (boxRect) setVar(doc.documentElement, '--cs-composer-clearance', Math.round(win.innerHeight - boxRect.top + 8) + 'px')
+    else doc.documentElement.style.removeProperty('--cs-composer-clearance')
+    if (!fade) return
+    if (boxRect) setVar(fade, '--cs-composer-height', (Math.round(boxRect.height * 100) / 100) + 'px')
     const attached = Boolean(row && row.childElementCount > 0)
     if (fade.hasAttribute('data-claude-attached') !== attached) fade.toggleAttribute('data-claude-attached', attached)
     if (attached) setVar(fade, '--cs-attachment-height', (Math.round(row.getBoundingClientRect().height * 100) / 100) + 'px')
@@ -19680,7 +22825,7 @@ function installClaudeComposerBox({ document: doc = globalThis.document, window:
     const nextBox = nextFade?.querySelector(":scope > div:last-child > div:has([data-slot='composer-rich-input'])") || null
     const nextRow = nextFade?.querySelector(":scope > [data-slot='composer-attachments']") || null
     // (Same elements: re-read the sizes anyway; a style swap on reload can land between observations.)
-    if (nextFade === fade && nextBox === box && nextRow === row) { measure(); return }
+    if (nextFade === fade && nextBox === box && nextRow === row) { measure(); syncBash(); return }
     if (fade && fade !== nextFade) { fade.removeAttribute('data-claude-attached'); fade.style.removeProperty('--cs-composer-height'); fade.style.removeProperty('--cs-attachment-height') }
     fade = nextFade; box = nextBox; row = nextRow
     resize?.disconnect(); children.disconnect()
@@ -19688,14 +22833,20 @@ function installClaudeComposerBox({ document: doc = globalThis.document, window:
     if (fade) children.observe(fade, { childList: true })
     if (row) children.observe(row, { childList: true })
     measure()
+    syncBash()
   }
+  const onInput = event => { if (event.target?.closest?.("[data-slot='composer-surface']")) syncBash() }
+  doc.addEventListener('input', onInput, true)
   const timer = win.setInterval(find, 600)
   find()
   return () => {
     disposed = true
     win.clearInterval(timer)
+    doc.removeEventListener('input', onInput, true)
     resize?.disconnect(); children.disconnect()
     if (fade) { fade.removeAttribute('data-claude-attached'); fade.style.removeProperty('--cs-composer-height'); fade.style.removeProperty('--cs-attachment-height') }
+    doc.querySelectorAll("[data-slot='composer-surface'][data-claude-bash-mode]").forEach(node => node.removeAttribute('data-claude-bash-mode'))
+    doc.documentElement.style.removeProperty('--cs-composer-clearance')
   }
 }
 
@@ -19707,6 +22858,32 @@ function claudeContextLevel(pct) {
 function installClaudeContextRing({ host: api = host, document: doc = globalThis.document, window: win = globalThis.window } = {}) {
   if (!doc?.body || !win) return () => {}
   let frame = 0, disposed = false, ring = null, offUsage = null
+  // The same breakdown session details reads (see claudeContextReading): the
+  // streamed usage alone has no window for a session without a resident agent,
+  // and the ring read 0% where details showed the real share.
+  const read = atom => { try { return atom?.get?.() ?? null } catch { return null } }
+  let breakdown = null, breakdownFor = null, breakdownSeq = 0, breakdownTimer = 0, modelWindow = 0
+  const loadBreakdown = (attempt = 0) => {
+    win.clearTimeout(breakdownTimer)
+    const sessionId = read(api?.state?.activeSessionId)
+    const seq = ++breakdownSeq
+    if (breakdownFor !== sessionId) {
+      breakdown = null
+      breakdownFor = sessionId
+      win.hermesDesktop?.api?.({ path: '/api/model/info' }).then(info => { modelWindow = Number(info?.effective_context_length) || 0; schedule() }, () => {})
+    }
+    if (!sessionId || read(api?.state?.busy) || !api?.request) return schedule()
+    api.request('session.context_breakdown', { session_id: sessionId }).catch(() => null).then(answer => {
+      if (disposed || seq !== breakdownSeq) return
+      if (answer && (answer.context_max > 0 || answer.categories?.length)) { breakdown = answer; schedule() }
+      else if (attempt < CLAUDE_BREAKDOWN_RETRY_MS.length) breakdownTimer = win.setTimeout(() => loadBreakdown(attempt + 1), CLAUDE_BREAKDOWN_RETRY_MS[attempt])
+    })
+  }
+  const contextUsage = () => {
+    const current = claudeFocusedUsage(api)
+    const shown = !read(api?.state?.busy) && breakdownFor === read(api?.state?.activeSessionId) ? breakdown : null
+    return current || shown ? claudeContextReading(current, shown, modelWindow) : null
+  }
   const NS = 'http://www.w3.org/2000/svg'
   // Claude's ring: a 14px box, a 2px stroke, so a radius of (14 - 2) / 2.
   const R = 6, C = 2 * Math.PI * R
@@ -19749,7 +22926,7 @@ function installClaudeContextRing({ host: api = host, document: doc = globalThis
   const closePop = () => { pop?.remove(); pop = null }
   const togglePop = button => {
     if (pop) return closePop()
-    const usage = claudeFocusedUsage(api)
+    const usage = contextUsage()
     pop = doc.createElement('div')
     pop.dataset.claudeContextPop = ''
     pop.setAttribute('role', 'status')
@@ -19760,7 +22937,7 @@ function installClaudeContextRing({ host: api = host, document: doc = globalThis
     const known = Boolean(usage && usage.context_max)
     const pct = known ? Math.max(0, Math.min(100, Number(usage.context_percent) || 0)) : 0
     const lead = doc.createElement('span')
-    lead.textContent = known ? Math.round(pct) + '% used' : 'No context used yet in this session.'
+    lead.textContent = known ? skinText('context-used', Math.round(pct)) : skinText('context-none')
     head.append(lead)
     if (known) {
       const detail = doc.createElement('span')
@@ -19771,7 +22948,7 @@ function installClaudeContextRing({ host: api = host, document: doc = globalThis
     bar.dataset.claudeContextPopBar = ''
     bar.dataset.level = claudeContextLevel(pct)
     bar.setAttribute('role', 'progressbar')
-    bar.setAttribute('aria-label', 'Context window')
+    bar.setAttribute('aria-label', skinText('context-window'))
     bar.setAttribute('aria-valuemin', '0')
     bar.setAttribute('aria-valuemax', '100')
     bar.setAttribute('aria-valuenow', String(Math.round(pct)))
@@ -19797,12 +22974,13 @@ function installClaudeContextRing({ host: api = host, document: doc = globalThis
     frame = 0
     if (disposed) return
     const item = source()
-    const usage = claudeFocusedUsage(api)
-    const effort = doc.querySelector("[data-slot='composer-root'] button[data-testid='reasoning-pill']") || doc.querySelector("[data-slot='composer-root'] button[data-tour='model-pill']")
+    const usage = contextUsage()
+    const usageExtras = claudeUsageExtras(api)
+    const effort = doc.querySelector(CLAUDE_EFFORT_TRIGGER) || doc.querySelector(CLAUDE_MODEL_TRIGGER)
     for (const old of doc.querySelectorAll('[data-claude-context-source]')) if (old !== item) { old.removeAttribute('data-claude-context-source'); old.style.removeProperty('left'); old.style.removeProperty('top') }
     // Hermes' session usage drives the ring; the statusbar item (when the bar
     // is on) only adds its detailed panel on click.
-    // A fresh session has no figures yet: Claude still shows an empty ring.
+    // A session with no figures yet (0%, no token counts) keeps its ring hidden (data-empty).
     if (!effort) { ring?.remove(); return }
     if (!ring) ring = build()
     if (effort.nextElementSibling !== ring) effort.after(ring)
@@ -19818,31 +22996,32 @@ function installClaudeContextRing({ host: api = host, document: doc = globalThis
         // Speed and cache under Hermes' own figures, while its panel is open.
         const panel = item.getAttribute('aria-controls') && doc.getElementById(item.getAttribute('aria-controls'))
         if (panel) {
-          const extras = claudeUsageExtras(api)
           let block = panel.querySelector(':scope > [data-claude-usage-extra]')
-          const key = JSON.stringify(extras)
-          if (!extras.length) block?.remove()
+          const key = JSON.stringify(usageExtras)
+          if (!usageExtras.length) block?.remove()
           else if (!block || block.dataset.claudeUsageKey !== key) {
             block?.remove()
             block = doc.createElement('div')
             block.dataset.claudeUsageExtra = ''
             block.dataset.claudeUsageKey = key
-            block.append(...claudeUsageRows(doc, extras))
+            block.append(...claudeUsageRows(doc, usageExtras))
             panel.append(block)
           }
         }
       }
     }
     ring.toggleAttribute('data-panel', !!item)
-    const pct = usage ? usage.context_percent : item ? claudeContextPercent(item.textContent) : 0
+    const pct = usage ? Number(usage.context_percent) || 0 : item ? claudeContextPercent(item.textContent) : 0
     // A "~" only where Hermes marks the figure as an estimate, as its panel does.
     const used = usage && usage.context_max ? (usage.context_estimated ? '~' : '') + claudeTokens(usage.context_used || 0) + '/' + claudeTokens(usage.context_max) : (item?.querySelector('.truncate')?.textContent.trim() || '')
-    const extras = claudeUsageExtras(api).map(([, value]) => value.split(' · ')[0])
-    const label = 'Context ' + Math.round(pct) + '%' + (used ? ' (' + used + ')' : '') + (extras.length ? ' · ' + extras.join(' · ').replace(/% hit/, '% cache hit') : '')
+    const extras = usageExtras.map(([, value]) => value.split(' · ')[0])
+    const label = skinText('context-label', Math.round(pct)) + (used ? ' (' + used + ')' : '') + (extras.length ? ' · ' + extras.join(' · ').replace(/% hit/, '% cache hit') : '')
     if (ring.getAttribute('aria-label') !== label) ring.setAttribute('aria-label', label)
+    const empty = Math.round(pct) === 0 && !used && !extras.length
+    if (ring.hasAttribute('data-empty') !== empty) ring.toggleAttribute('data-empty', empty)
     // Claude's tooltip card (installClaudeVoiceTips) says "Context window"
     // over this line, in place of the browser's title bubble.
-    const tip = Math.round(pct) + '% used' + (used ? ' · ' + used : '')
+    const tip = skinText('context-used', Math.round(pct)) + (used ? ' · ' + used : '')
     if (ring.dataset.claudeTip !== tip) ring.dataset.claudeTip = tip
     const dash = (C * pct / 100).toFixed(2) + ' ' + C.toFixed(2)
     const fill = ring.querySelector("[data-part='fill']")
@@ -19853,25 +23032,740 @@ function installClaudeContextRing({ host: api = host, document: doc = globalThis
   const schedule = () => { if (!frame && !disposed) frame = win.requestAnimationFrame(place) }
   // Batches only inside regions Hermes redraws all the time (xterm, thread, popper, editor, diffs)
   // never change what this places; they used to wake it many times a second.
-  const outside = records => records.some(record => { const node = record.target.nodeType === 1 ? record.target : record.target.parentElement; return !node?.closest(".xterm, [data-slot='thread'], [data-radix-popper-content-wrapper], .cm-editor, [data-claude-changes-diffs], [contenteditable='true'], textarea") })
-  const observer = new win.MutationObserver(records => { if (outside(records)) schedule() })
-  observer.observe(doc.body, { childList: true, subtree: true, characterData: true })
+  const observer = watchBodyOutsideRegions(win, doc, ".xterm, [data-slot='thread'], [data-radix-popper-content-wrapper], .cm-editor, [data-claude-changes-diffs], [contenteditable='true'], textarea", schedule, { childList: true, subtree: true, characterData: true })
   win.addEventListener('resize', schedule)
+  const stopLanguage = onSkinLanguageChange(win, schedule)
   place()
   // Usage changes between turns without touching the DOM; Hermes' atom says
   // when. (listen: subscribe would call back at once, a second pass.)
   offUsage = api?.state?.focusedUsage?.listen?.(schedule)
+  // Read again when a turn ends or another session is shown, as details does.
+  const offBreakdown = [api?.state?.busy?.listen?.(() => loadBreakdown()), api?.state?.activeSessionId?.listen?.(() => loadBreakdown())]
+  loadBreakdown()
   return () => {
     disposed = true
     observer.disconnect()
+    stopLanguage()
     win.removeEventListener('resize', schedule)
     offUsage?.()
+    offBreakdown.forEach(off => off?.())
+    win.clearTimeout(breakdownTimer)
     doc.removeEventListener('pointerdown', onOutside, true)
     closePop()
     if (frame) win.cancelAnimationFrame(frame)
     for (const old of doc.querySelectorAll('[data-claude-context-source]')) { old.removeAttribute('data-claude-context-source'); old.style.removeProperty('left'); old.style.removeProperty('top') }
     ring?.remove()
     ring = null
+  }
+}
+
+// Claude's session details (the ☰ in the bar): where the session runs, how
+// full its context is, its connectors, its changes and its background tasks,
+// in a column at the conversation's right edge. Hermes has no Remote Control
+// and no per-category context split, so those rows are not drawn.
+const CLAUDE_DETAILS_ICONS = {
+  computer: '<rect x="2.75" y="3.25" width="10.5" height="7" rx="1"/><path d="M1.75 12.75h12.5"/>',
+  folder: '<path d="M2.75 4.25c0-.55.45-1 1-1h2.6l1.3 1.5h4.6c.55 0 1 .45 1 1v6c0 .55-.45 1-1 1h-8.5c-.55 0-1-.45-1-1z"/>',
+  branch: '<circle cx="4.75" cy="3.75" r="1.25"/><circle cx="4.75" cy="12.25" r="1.25"/><circle cx="11.25" cy="5.25" r="1.25"/><path d="M4.75 5v6M11.25 6.5c0 2.75-6.5 1.75-6.5 4.5"/>',
+  diff: '<rect x="2.75" y="2.75" width="10.5" height="10.5" rx="1.5"/><path d="M8 4.75v3.5M6.25 6.5h3.5M6.25 10.75h3.5"/>',
+  task: '<rect x="2.75" y="3.25" width="10.5" height="9.5" rx="1.5"/><path d="M5.25 6.5 7 8l-1.75 1.5M8.25 10h2.5"/>',
+  failed: '<path d="M8 2.75 13.25 8 8 13.25 2.75 8z"/><path d="M8 5.75v2.75M8 10.5v.01"/>'
+}
+// Hermes' names for its context categories (i18n contextUsagePanel.categories).
+const CLAUDE_CONTEXT_CATEGORY_LABELS = { conversation: 'Conversation', mcp: 'MCP', memory: 'Memory', rules: 'Rules', skills: 'Skills', subagent_definitions: 'Subagent definitions', system_prompt: 'System prompt', tool_definitions: 'Tool definitions' }
+// Hermes' retry ladder for a failed or empty breakdown.
+const CLAUDE_BREAKDOWN_RETRY_MS = [1000, 4000, 12000]
+// Connectors shown before "Show more", as Claude's.
+const CLAUDE_DETAILS_CONNECTORS = 3
+
+function claudeElapsed(seconds) {
+  const total = Math.max(0, Math.floor(seconds))
+  const minutes = Math.floor(total / 60)
+  return minutes ? minutes + 'm ' + String(total % 60).padStart(2, '0') + 's' : total + 's'
+}
+
+// The side panel's own panes (Claude's Background tasks and Side chat), drawn
+// by the skin on Hermes' data: subagent.list / process.list and the /btw side
+// question (prompt.btw, answered by a btw.complete event).
+// The side panes' store (createClaudeSidePanes): one record per session.
+const CLAUDE_SIDE_PANES_STORE_KEY = 'claude-chat-look.side-panes'
+const CLAUDE_SIDE_PANES_MAX_SESSIONS = 30
+const CLAUDE_SIDE_PANES_MAX_ITEMS = 50
+const CLAUDE_SIDE_PANES_KEEP_DAYS = 30
+// About 256 KB as localStorage counts it (two bytes a character).
+const CLAUDE_SIDE_PANES_MAX_CHARS = 128 * 1024
+
+function createClaudeSidePanes({ api = null, document: doc = globalThis.document, window: win = globalThis.window } = {}) {
+  const read = atom => { try { return atom?.get?.() ?? null } catch { return null } }
+  const sessionId = () => read(api?.state?.focusedSessionId)
+  const storedSessionId = () => read(api?.state?.focusedStoredSessionId)
+  const ask = (method, params) => api?.request ? api.request(method, params).catch(() => null) : Promise.resolve(null)
+  const el = (tag, attrs = {}, ...children) => {
+    const node = doc.createElement(tag)
+    for (const [name, value] of Object.entries(attrs)) {
+      if (name === 'text') node.textContent = value
+      else if (name === 'onclick') node.addEventListener('click', value)
+      else node.setAttribute(name, value)
+    }
+    node.append(...children.filter(Boolean))
+    return node
+  }
+  const host = el('div', { 'data-claude-side-pane': '', role: 'region' })
+  const offs = []
+  const listeners = new Set()
+  let shown = null, poll = 0
+
+  // Each session keeps its own open panes, side chat and finished tasks, in
+  // the skin's storage under the session's stored id. Kept small: the newest
+  // sessions only, a cap on each list, and a session unopened for a month goes.
+  const records = (() => {
+    let parsed = {}
+    try { parsed = JSON.parse(readSkinStoredText(win, CLAUDE_SIDE_PANES_STORE_KEY) || '{}') || {} } catch { parsed = {} }
+    for (const record of Object.values(parsed)) {
+      record.open = Array.isArray(record.open) ? record.open : []
+      record.chat = Array.isArray(record.chat) ? record.chat : []
+      record.finished = Array.isArray(record.finished) ? record.finished : []
+      // A question asked before the reload gets no answer any more.
+      for (const turn of record.chat) if (turn.answer == null && !turn.error) turn.error = 'No answer: Hermes was reloaded first.'
+    }
+    return parsed
+  })()
+  // A new chat with no stored id yet keeps its record here, in memory.
+  const DRAFT = ''
+  const recordOf = key => records[key] || (records[key] = { at: Date.now(), open: [], chat: [], finished: [] })
+  const current = () => recordOf(storedSessionId() || DRAFT)
+  const save = record => {
+    record.at = Date.now()
+    const cutoff = Date.now() - CLAUDE_SIDE_PANES_KEEP_DAYS * 24 * 60 * 60 * 1000
+    const kept = Object.entries(records)
+      .filter(([key, item]) => key !== DRAFT && item.at >= cutoff && (item.open.length || item.chat.length || item.finished.length))
+      .sort((a, b) => b[1].at - a[1].at)
+      .slice(0, CLAUDE_SIDE_PANES_MAX_SESSIONS)
+      .map(([key, item]) => [key, { at: item.at, open: item.open, chat: item.chat.slice(-CLAUDE_SIDE_PANES_MAX_ITEMS).map(({ question, answer, error }) => ({ question, answer, error })), finished: item.finished.slice(0, CLAUDE_SIDE_PANES_MAX_ITEMS) }])
+    // The store shares localStorage with Hermes' own settings: over the size
+    // cap the oldest sessions go first, then the last one's oldest entries.
+    let text = JSON.stringify(Object.fromEntries(kept))
+    while (text.length > CLAUDE_SIDE_PANES_MAX_CHARS && kept.length) {
+      const oldest = kept[kept.length - 1][1]
+      if (kept.length > 1) kept.pop()
+      else if (oldest.chat.length) oldest.chat.shift()
+      else if (oldest.finished.length) oldest.finished.pop()
+      else break
+      text = JSON.stringify(Object.fromEntries(kept))
+    }
+    writeSkinStoredText(win, CLAUDE_SIDE_PANES_STORE_KEY, text)
+  }
+
+  // Background tasks: running and finished subagents and background commands.
+  const tasksView = el('div', { 'data-claude-tasks': '' })
+  let live = { subagents: [], delegations: [], processes: [] }, liveSession = null
+  const expanded = new Set()
+  let finishedOpen = true
+  const taskRow = (key, title, end, tone, detail) => {
+    const open = expanded.has(key)
+    const head = el('button', { type: 'button', 'data-claude-task-head': '', 'aria-expanded': String(open), onclick: () => { open ? expanded.delete(key) : expanded.add(key); renderTasks() } },
+      claudeGlyph(doc, CLAUDE_PANE_ICONS['chevron-down']),
+      el('span', { 'data-claude-task-title': '', text: title, title }),
+      el('span', { 'data-claude-task-end': '', ...(tone ? { 'data-tone': tone } : {}), text: end }))
+    return el('div', { 'data-claude-task': '' }, head, open && detail ? el('div', { 'data-claude-task-detail': '' }, ...detail) : null)
+  }
+  const line = (label, value) => value ? el('div', { 'data-claude-task-line': '' }, el('span', { text: label }), el('span', { text: String(value) })) : null
+  const renderTasks = () => {
+    const now = Date.now() / 1000
+    const running = [
+      ...live.subagents.map(agent => taskRow('agent:' + agent.subagent_id, agent.goal || 'Subagent', agent.started_at ? claudeElapsed(now - agent.started_at) : 'Running', '',
+        [line('Model', agent.model), line('Tools used', agent.tool_count), line('Now', agent.last_tool)])),
+      ...live.processes.filter(proc => proc.status === 'running').map(proc => taskRow('proc:' + proc.session_id, proc.command || 'Background command', claudeElapsed(proc.uptime_seconds || 0), '',
+        [line('Folder', proc.cwd), proc.output_preview ? el('pre', { 'data-claude-task-output': '', text: proc.output_preview }) : null,
+          el('button', { type: 'button', 'data-claude-task-stop': '', text: skinText('Stop'), onclick: () => { ask('process.kill', { session_id: sessionId(), process_id: proc.session_id }).then(refresh) } })]))
+    ]
+    const done = [
+      ...current().finished.map(agent => taskRow('done:' + agent.key, agent.goal || 'Subagent', agent.status === 'failed' ? 'Failed' : agent.duration ? claudeElapsed(agent.duration) : 'Done', agent.status === 'failed' ? 'failed' : '',
+        [line('Model', agent.model), agent.summary ? el('div', { 'data-claude-task-summary': '', text: agent.summary }) : null])),
+      ...live.delegations.map(task => taskRow('failed:' + task.delegation_id + ':' + task.task_index, task.goal || 'Delegated task', 'Failed', 'failed', [task.error ? el('div', { 'data-claude-task-summary': '', text: task.error }) : null])),
+      ...live.processes.filter(proc => proc.status !== 'running').map(proc => taskRow('proc:' + proc.session_id, proc.command || 'Background command', proc.exit_code ? 'Exit ' + proc.exit_code : 'Done', proc.exit_code ? 'failed' : '',
+        [proc.output_preview ? el('pre', { 'data-claude-task-output': '', text: proc.output_preview }) : null]))
+    ]
+    const group = (title, rows, toggle) => el('section', { 'data-claude-task-group': '' },
+      el(toggle ? 'button' : 'div', { 'data-claude-task-group-title': '', ...(toggle ? { type: 'button', 'aria-expanded': String(finishedOpen), onclick: toggle } : {}) },
+        toggle ? claudeGlyph(doc, CLAUDE_PANE_ICONS['chevron-down']) : null, el('span', { text: title }), el('span', { 'data-claude-task-count': '', text: String(rows.length) })),
+      ...(toggle && !finishedOpen ? [] : rows))
+    const parts = []
+    if (running.length) parts.push(group('Running', running))
+    if (done.length) parts.push(group('Finished', done, () => { finishedOpen = !finishedOpen; renderTasks() }))
+    if (!parts.length) parts.push(el('div', { 'data-claude-side-empty': '' }, el('p', { text: skinText('No background tasks') }), el('p', { text: skinText('Subagents and background commands from this session show here.') })))
+    tasksView.replaceChildren(...parts)
+  }
+  const fileFinished = entry => {
+    const record = current()
+    if (record.finished.some(item => item.key === entry.key)) return
+    record.finished.unshift(entry)
+    save(record)
+  }
+  const refresh = async () => {
+    // A hidden or minimized Hermes asks nothing; the next tick once shown does.
+    if (doc.hidden) return
+    const id = sessionId()
+    if (!id) { live = { subagents: [], delegations: [], processes: [] }; liveSession = null; renderTasks(); return }
+    const [agents, processes] = await Promise.all([ask('subagent.list', { session_id: id }), ask('process.list', { session_id: id })])
+    // (An answer for a session no longer focused is dropped.)
+    if (id !== sessionId()) return
+    const next = agents?.subagents || []
+    // One that left this session's list finished; its complete event may already have filed it.
+    if (liveSession === id) {
+      for (const agent of live.subagents) {
+        if (next.some(item => item.subagent_id === agent.subagent_id)) continue
+        fileFinished({ key: agent.subagent_id, goal: agent.goal, model: agent.model, status: 'completed', duration: agent.started_at ? Date.now() / 1000 - agent.started_at : 0 })
+      }
+    }
+    live = { subagents: next, delegations: agents?.delegations || [], processes: processes?.processes || [] }
+    liveSession = id
+    if (shown === 'tasks') renderTasks()
+    else if (shown === 'runs') renderRuns()
+    else if (shown === 'plan') renderPlan()
+  }
+  const planView = el('div', { 'data-claude-plan': '' })
+  const renderPlan = () => {
+    const cards = [...doc.querySelectorAll('[data-claude-todo-card]')]
+    const latest = cards.at(-1)
+    let items = latest ? [...latest.querySelectorAll('[data-claude-todo-row]')].map(r => ({
+      status: r.dataset.status || 'pending',
+      text: r.querySelector('[data-claude-todo-text]')?.textContent?.trim() || ''
+    })).filter(item => item.text) : []
+    if (!items.length) {
+      items = [...doc.querySelectorAll("[data-claude-task-section='true'] [data-slot='status-row']")].map(r => ({
+        status: r.dataset.status || (r.querySelector('.codicon-check') ? 'completed' : 'pending'),
+        text: r.textContent.trim()
+      })).filter(item => item.text)
+    }
+    if (!items.length) {
+      planView.replaceChildren(el('div', { 'data-claude-side-empty': '' },
+        el('p', { text: skinText('No plan yet') }),
+        el('p', { text: skinText('Tasks from this session show here.') })))
+      return
+    }
+    const doneCount = items.filter(item => item.status === 'completed').length
+    const marks = { in_progress: '●', completed: '✓', cancelled: '×', pending: '○' }
+    const badges = { in_progress: 'In progress', completed: 'Done', cancelled: 'Cancelled', pending: 'Pending' }
+    planView.replaceChildren(
+      el('div', { 'data-claude-plan-head': '' },
+        el('span', { text: skinText('Plan') }),
+        el('span', { text: doneCount + ' / ' + items.length })),
+      ...items.map(item => el('div', { 'data-claude-plan-row': '', 'data-status': item.status },
+        el('span', { 'data-claude-plan-mark': '', 'aria-hidden': 'true', text: marks[item.status] || '○' }),
+        el('span', { text: item.text }),
+        el('span', { 'data-claude-plan-badge': '', text: badges[item.status] || 'Pending' }))))
+  }
+  const runsView = el('div', { 'data-claude-runs': '' })
+  const renderRuns = () => {
+    const rows = []
+    for (const stack of doc.querySelectorAll('[data-claude-tool-stack]')) {
+      const label = stack.querySelector('[data-claude-tool-stack-label]')?.textContent?.trim() || ''
+      if (!label) continue
+      const time = stack.querySelector('[data-claude-tool-stack-time]')
+      const diff = stack.querySelector('[data-claude-tool-stack-diff]')
+      const meta = [
+        stack.hasAttribute('data-live') ? 'Running' : '',
+        time && !time.hidden ? time.textContent.trim() : '',
+        diff && !diff.hidden ? diff.textContent.trim() : ''
+      ].filter(Boolean).join(' · ')
+      rows.push(el('div', { 'data-claude-run-row': '', ...(stack.querySelector('[data-error]') ? { 'data-error': 'true' } : {}) },
+        el('span', { text: label }),
+        meta ? el('span', { 'data-claude-run-meta': '', text: meta }) : null))
+    }
+    for (const proc of live.processes) {
+      const title = proc.command || 'Background command'
+      const failed = proc.status !== 'running' && Boolean(proc.exit_code)
+      const meta = proc.status === 'running' ? claudeElapsed(proc.uptime_seconds || 0) : proc.exit_code ? 'Exit ' + proc.exit_code : 'Done'
+      rows.push(el('div', { 'data-claude-run-row': '', ...(failed ? { 'data-error': 'true' } : {}) },
+        el('span', { text: title }),
+        el('span', { 'data-claude-run-meta': '', text: meta })))
+    }
+    if (!rows.length) {
+      runsView.replaceChildren(el('div', { 'data-claude-side-empty': '' },
+        el('p', { text: skinText('No runs yet') }),
+        el('p', { text: skinText('Commands and tool runs from this session show here.') })))
+      return
+    }
+    runsView.replaceChildren(...rows)
+  }
+  const onComplete = event => {
+    const payload = event?.payload || {}
+    // Only the focused session's own children (another session's go unfiled).
+    if (payload.depth || (event?.session_id && event.session_id !== sessionId())) return
+    fileFinished({ key: payload.subagent_id || payload.goal || String(Date.now()), goal: payload.goal, model: payload.model, status: payload.status, duration: payload.duration_seconds, summary: payload.summary })
+    if (shown === 'tasks') renderTasks()
+  }
+  if (typeof api?.onEvent === 'function') {
+    const off = api.onEvent('subagent.complete', onComplete)
+    if (typeof off === 'function') offs.push(off)
+  }
+
+  // Side chat: questions about this session, answered from a snapshot of it
+  // without touching the conversation (Hermes' /btw).
+  const chatView = el('div', { 'data-claude-side-chat': '' })
+  const chatLog = el('div', { 'data-claude-side-chat-log': '', 'aria-live': 'polite' })
+  const input = el('textarea', { 'data-claude-side-chat-input': '', rows: '1' })
+  const send = el('button', { type: 'button', 'data-claude-side-chat-send': '', text: '↑' })
+  const labelComposer = () => {
+    input.placeholder = skinText('Ask a side question')
+    input.setAttribute('aria-label', skinText('Side question'))
+    send.setAttribute('aria-label', skinText('Send'))
+  }
+  labelComposer()
+  chatView.append(chatLog, el('div', { 'data-claude-side-chat-composer': '' }, input, send))
+  // An answer's **bold** and `code`, as text nodes (never parsed as HTML).
+  // shortcut: no links or headings; render them too if answers need it.
+  const inlineMarkdown = text => text.split(/(`[^`\n]+`|\*\*[^*\n]+\*\*)/).filter(Boolean).map(part =>
+    /^`[^`]+`$/.test(part) ? el('code', { text: part.slice(1, -1) })
+      : /^\*\*[^*]+\*\*$/.test(part) ? el('strong', { text: part.slice(2, -2) })
+        : doc.createTextNode(part))
+  // An answer's blocks: ``` fences as code, "- ", "* " and "1. " lines as
+  // lists, the rest as paragraphs (blank lines between them).
+  const answerBlocks = text => {
+    const blocks = []
+    const lines = text.split('\n')
+    let paragraph = [], list = null
+    const endParagraph = () => {
+      if (paragraph.length) blocks.push(el('p', {}, ...inlineMarkdown(paragraph.join('\n'))))
+      paragraph = []
+    }
+    for (let index = 0; index < lines.length; index++) {
+      const line = lines[index]
+      if (/^\s*```/.test(line)) {
+        endParagraph()
+        list = null
+        const code = []
+        for (index++; index < lines.length && !/^\s*```/.test(lines[index]); index++) code.push(lines[index])
+        blocks.push(el('pre', {}, el('code', { text: code.join('\n') })))
+        continue
+      }
+      const item = /^\s*(?:([-*])|\d+\.)\s+(.*)$/.exec(line)
+      if (item) {
+        endParagraph()
+        const tag = item[1] ? 'UL' : 'OL'
+        if (list?.tagName !== tag) { list = el(tag.toLowerCase()); blocks.push(list) }
+        list.append(el('li', {}, ...inlineMarkdown(item[2])))
+        continue
+      }
+      // (A blank line ends a paragraph; a list runs on across it.)
+      if (!line.trim()) { endParagraph(); continue }
+      list = null
+      paragraph.push(line)
+    }
+    endParagraph()
+    return blocks
+  }
+  // Hermes also writes each answer into the conversation as a system line;
+  // the side chat's own answers are kept out of it.
+  const hideStyle = el('style', { 'data-claude-side-chat-hide': '' })
+  doc.head.append(hideStyle)
+  const askedHere = new Set()
+  // A lost answer must not read "Thinking…" for ever: each question waits 120 s.
+  const ANSWER_WAIT_MS = 120 * 1000
+  const answerTimers = new Map()
+  const stopWaiting = turn => {
+    win.clearTimeout(answerTimers.get(turn))
+    answerTimers.delete(turn)
+  }
+  // An answer can overtake the reply that names its task: kept a few seconds
+  // by task id (a handful at most) for the question still waiting on its reply.
+  const EARLY_ANSWER_KEEP_MS = 10 * 1000, EARLY_ANSWERS_MAX = 8
+  const earlyAnswers = new Map()
+  const forgetEarlyAnswer = taskId => {
+    win.clearTimeout(earlyAnswers.get(taskId)?.timer)
+    earlyAnswers.delete(taskId)
+  }
+  const keepEarlyAnswer = (taskId, text) => {
+    if (earlyAnswers.size >= EARLY_ANSWERS_MAX) forgetEarlyAnswer(earlyAnswers.keys().next().value)
+    forgetEarlyAnswer(taskId)
+    earlyAnswers.set(taskId, { text, timer: win.setTimeout(() => earlyAnswers.delete(taskId), EARLY_ANSWER_KEEP_MS) })
+  }
+  const hideAnswers =() => { hideStyle.textContent = askedHere.size ? [...askedHere].map(taskId => '[data-message-id="btw-complete-' + taskId.replace(/[^\w-]/g, '') + '"]').join(',') + '{display:none!important}' : '' }
+  const renderChat = () => {
+    const id = sessionId()
+    const turns = current().chat
+    if (!turns.length) {
+      chatLog.replaceChildren(el('div', { 'data-claude-side-empty': '' }, el('p', { text: skinText('pane-sidechat') }),
+        el('p', { text: skinText(id ? 'Ask about this session. The answer comes from what it already knows and stays out of the conversation.' : 'Send a message first: a side chat asks about a started session.') })))
+    } else {
+      chatLog.replaceChildren(...turns.flatMap(turn => [
+        el('div', { 'data-claude-side-chat-question': '', text: turn.question }),
+        turn.answer
+          ? el('div', { 'data-claude-side-chat-answer': '' }, ...answerBlocks(turn.answer))
+          : el('div', { 'data-claude-side-chat-answer': '', ...(turn.error ? { 'data-tone': 'failed' } : {}), text: turn.error ? skinText(turn.error) : skinText('think-0') })
+      ]))
+      chatLog.scrollTop = chatLog.scrollHeight
+    }
+    input.disabled = !id
+    send.disabled = !id
+  }
+  const submit = async () => {
+    const question = input.value.trim()
+    const id = sessionId()
+    if (!question || !id) return
+    input.value = ''
+    const record = current()
+    const turn = { question, answer: null, error: '', taskId: '' }
+    record.chat.push(turn)
+    save(record)
+    renderChat()
+    answerTimers.set(turn, win.setTimeout(() => {
+      answerTimers.delete(turn)
+      if (turn.answer != null || turn.error) return
+      turn.error = 'No answer came back.'
+      save(record)
+      if (shown === 'sidechat') renderChat()
+    }, ANSWER_WAIT_MS))
+    try {
+      const result = await api.request('prompt.btw', { session_id: id, text: question })
+      turn.taskId = String(result?.task_id || '')
+      if (turn.taskId) { askedHere.add(turn.taskId); hideAnswers() } else turn.error = 'No answer came back.'
+      const early = earlyAnswers.get(turn.taskId)
+      if (early) {
+        forgetEarlyAnswer(turn.taskId)
+        stopWaiting(turn)
+        turn.answer = early.text
+      }
+    } catch (error) {
+      turn.error = 'Couldn’t ask: ' + (error?.message || error)
+    }
+    if (turn.error) stopWaiting(turn)
+    save(record)
+    if (shown === 'sidechat') renderChat()
+  }
+  send.addEventListener('click', submit)
+  input.addEventListener('keydown', event => { if (event.key === 'Enter' && !event.shiftKey && !event.isComposing) { event.preventDefault(); submit() } })
+  if (typeof api?.onEvent === 'function') {
+    const off = api.onEvent('btw.complete', event => {
+      const taskId = event?.payload?.task_id
+      if (!taskId) return
+      if (!askedHere.has(taskId)) { keepEarlyAnswer(taskId, String(event.payload.text || '').trim()); return }
+      // (Filed in the session it was asked in, even after a switch.)
+      for (const record of Object.values(records)) {
+        const turn = record.chat.find(item => item.taskId === taskId)
+        if (!turn) continue
+        stopWaiting(turn)
+        turn.answer = String(event.payload.text || '').trim()
+        save(record)
+      }
+      if (shown === 'sidechat') renderChat()
+    })
+    if (typeof off === 'function') offs.push(off)
+  }
+  // Another session focused: its own panes, chat and tasks come up. A new
+  // chat that just got its stored id keeps what was opened in it.
+  let lastStored = storedSessionId(), lastRuntime = sessionId()
+  const onSession = () => {
+    const stored = storedSessionId(), runtime = sessionId()
+    if (!lastStored && stored && runtime && runtime === lastRuntime && records[DRAFT]) {
+      records[stored] = records[DRAFT]
+      delete records[DRAFT]
+      save(records[stored])
+    } else if (stored !== lastStored && records[DRAFT] && !stored) {
+      records[DRAFT] = { at: Date.now(), open: [], chat: [], finished: [] }
+    }
+    if (runtime !== lastRuntime) { live = { subagents: [], delegations: [], processes: [] }; liveSession = null }
+    lastStored = stored
+    lastRuntime = runtime
+    if (shown === 'tasks') { renderTasks(); refresh() }
+    else if (shown === 'sidechat') renderChat()
+    else if (shown === 'plan') renderPlan()
+    else if (shown === 'runs') { renderRuns(); refresh() }
+    for (const listener of listeners) listener()
+  }
+  for (const atom of [api?.state?.focusedSessionId, api?.state?.focusedStoredSessionId]) {
+    if (typeof atom?.listen !== 'function') continue
+    const off = atom.listen(onSession)
+    if (typeof off === 'function') offs.push(off)
+  }
+  offs.push(onSkinLanguageChange(win, () => {
+    labelComposer()
+    if (shown === 'tasks') renderTasks()
+    else if (shown === 'sidechat') renderChat()
+    else if (shown === 'plan') renderPlan()
+    else if (shown === 'runs') renderRuns()
+  }))
+
+  return {
+    element: host,
+    // The focused session's open panes (each session keeps its own).
+    isOpen: id => current().open.includes(id),
+    setOpen: (id, on) => {
+      const record = current()
+      record.open = record.open.filter(item => item !== id).concat(on ? [id] : [])
+      save(record)
+    },
+    // Called when another session is focused (its panes differ).
+    subscribe: listener => { listeners.add(listener); return () => listeners.delete(listener) },
+    // Shows one pane (or none) on the side panel; tasks poll while shown.
+    show: id => {
+      if (id === shown) return
+      shown = id
+      win.clearInterval(poll)
+      poll = 0
+      host.replaceChildren(...(id === 'tasks' ? [tasksView] : id === 'sidechat' ? [chatView] : id === 'plan' ? [planView] : id === 'runs' ? [runsView] : []))
+      if (id === 'tasks') { renderTasks(); refresh(); poll = win.setInterval(refresh, 2000) }
+      if (id === 'sidechat') { renderChat(); input.focus() }
+      if (id === 'plan') { renderPlan(); poll = win.setInterval(renderPlan, 2000) }
+      if (id === 'runs') { renderRuns(); refresh(); poll = win.setInterval(() => { renderRuns(); refresh() }, 2000) }
+    },
+    dispose: () => {
+      win.clearInterval(poll)
+      for (const timer of answerTimers.values()) win.clearTimeout(timer)
+      answerTimers.clear()
+      for (const taskId of [...earlyAnswers.keys()]) forgetEarlyAnswer(taskId)
+      for (const off of offs) off()
+      listeners.clear()
+      hideStyle.remove()
+      host.remove()
+    }
+  }
+}
+
+function installClaudeSessionDetails({ host: api = typeof host === 'undefined' ? null : host, document: doc = globalThis.document, window: win = globalThis.window } = {}) {
+  if (!doc?.body || !win) return () => {}
+  const root = doc.documentElement
+  const OPEN = 'data-claude-details-open'
+  let panel = null, poll = 0, offUsage = null, showAllConnectors = false
+  let facts = { git: null, servers: null, tasks: null, connections: null }
+  const read = atom => { try { return atom?.get?.() ?? null } catch { return null } }
+  const el = (tag, attrs = {}, ...children) => {
+    const node = doc.createElement(tag)
+    for (const [name, value] of Object.entries(attrs)) {
+      if (name === 'text') node.textContent = value
+      else if (name === 'onclick') node.addEventListener('click', value)
+      else node.setAttribute(name, value)
+    }
+    node.append(...children.filter(Boolean))
+    return node
+  }
+  const icon = name => claudeGlyph(doc, CLAUDE_DETAILS_ICONS[name])
+  const row = (lead, text, end = null, onClick = null) => {
+    const node = el(onClick ? 'button' : 'div', { 'data-claude-details-row': '', ...(onClick ? { type: 'button', onclick: onClick } : {}) }, lead, text)
+    if (end) node.append(end)
+    return node
+  }
+  const text = (value, note = '') => el('span', { 'data-claude-details-text': '', title: value + note }, value, note ? el('span', { 'data-claude-details-note': '', text: note }) : null)
+  const end = (value, tone = '') => el('span', { 'data-claude-details-end': '', ...(tone ? { 'data-tone': tone } : {}), text: value })
+  const section = (title, ...rows) => el('section', { 'data-claude-details-section': '' }, el('div', { 'data-claude-details-title': '', text: title }), ...rows)
+
+  const environment = () => {
+    const cwd = String(read(api?.state?.cwd) || '')
+    // The connection's own name ("Home"), as Hermes lists it; this computer's as Claude's.
+    const id = read(api?.state?.connectionId)
+    const connection = id ? (facts.connections || []).find(item => item.id === id) : null
+    const where = !id || connection?.kind === 'local' ? skinText('details-this-computer') : connection?.label || id
+    const rows = [row(icon('computer'), text(where))]
+    if (cwd) {
+      const name = cwd.replace(/[\\/]+$/, '').split(/[\\/]/).pop() || cwd
+      const parent = cwd.slice(0, Math.max(0, cwd.length - name.length)).replace(/[\\/]+$/, '')
+      rows.push(row(icon('folder'), text(name, parent ? ' · ' + parent : '')))
+    }
+    const branchLabel = facts.git?.branch || (facts.git?.detached ? 'HEAD (detached)' : '')
+    if (branchLabel) rows.push(row(icon('branch'), text(branchLabel)))
+    return section(skinText('details-environment'), ...rows)
+  }
+  // Hermes' context meter, as its statusbar builds it (useContextBreakdown and
+  // the gauge in use-statusbar-items): session.context_breakdown for the active
+  // session while it is idle, fetched again when a turn ends or the session
+  // changes; a failed or empty answer retries at 1, 4 and 12 s, then the
+  // readout goes dark. Its header takes the breakdown's window when it knows
+  // one, else the session's streamed usage.
+  // The model's window when the breakdown knows none (no resident agent):
+  // Hermes' own /api/model/info, read once per opening.
+  let modelWindow = 0
+  let breakdown = null, breakdownFor = null, breakdownLoading = false, breakdownSeq = 0, breakdownTimer = 0
+  const loadBreakdown = (attempt = 0) => {
+    win.clearTimeout(breakdownTimer)
+    const sessionId = read(api?.state?.activeSessionId)
+    const seq = ++breakdownSeq
+    if (breakdownFor !== sessionId) breakdown = null
+    if (!sessionId || read(api?.state?.busy) || !api?.request) { breakdown = null; breakdownFor = sessionId; breakdownLoading = false; render(); return }
+    breakdownLoading = true
+    api.request('session.context_breakdown', { session_id: sessionId }).catch(() => null).then(answer => {
+      if (seq !== breakdownSeq || !panel) return
+      if (!answer || !(answer.context_max > 0 || answer.categories?.length)) {
+        if (attempt < CLAUDE_BREAKDOWN_RETRY_MS.length) breakdownTimer = win.setTimeout(() => loadBreakdown(attempt + 1), CLAUDE_BREAKDOWN_RETRY_MS[attempt])
+        else { breakdown = null; breakdownLoading = false; render() }
+        return
+      }
+      breakdown = answer
+      breakdownFor = sessionId
+      breakdownLoading = false
+      render()
+    })
+  }
+  const context = () => {
+    const current = read(api?.state?.focusedUsage) || {}
+    const shown = !read(api?.state?.busy) && breakdownFor === read(api?.state?.activeSessionId) ? breakdown : null
+    const usage = claudeContextReading(current, shown, modelWindow)
+    const categories = shown?.categories || []
+    const max = Number(usage.context_max) || 0
+    const used = Number(usage.context_used) || 0
+    const pct = Math.max(0, Math.min(100, Math.round(Number(usage.context_percent) || 0)))
+    const tilde = usage.context_estimated ? '~' : ''
+    const label = max ? tilde + claudeTokens(used) + ' / ' + claudeTokens(max) : usage.total > 0 ? claudeTokens(usage.total) + ' tok' : ''
+    const rows = []
+    if (max || label) rows.push(el('div', { 'data-claude-details-usage': '' }, el('span', { text: max ? skinText('context-used', tilde + pct) : '' }), el('span', { text: label })))
+    // The bar is the categories' shares of the window, the rest free, as Claude's (empty until they arrive).
+    const segmentTotal = max || categories.reduce((sum, category) => sum + (category.tokens || 0), 0) || used || 1
+    const bar = el('div', { 'data-claude-context-pop-bar': '', 'aria-hidden': 'true' })
+    for (const category of categories) {
+      const segment = el('span')
+      segment.style.background = category.color
+      segment.style.width = (category.tokens || 0) / segmentTotal * 100 + '%'
+      bar.append(segment)
+    }
+    rows.push(bar)
+    const share = tokens => max ? (tokens / max * 100).toFixed(1) + '%' : ''
+    const categoryRow = (swatch, name, tokens) => el('div', { 'data-claude-details-category': '' }, swatch, el('span', { text: name }), el('span', { text: tokens }), max ? el('span', { text: '' }) : null)
+    for (const category of categories) {
+      const swatch = el('span', { 'data-claude-details-swatch': '' })
+      swatch.style.background = category.color
+      const name = CLAUDE_CONTEXT_CATEGORY_LABELS[category.id] ? skinText('context-' + category.id) : category.label
+      const line = categoryRow(swatch, name, '~' + claudeTokens(category.tokens || 0))
+      if (max) line.lastChild.textContent = share(category.tokens || 0)
+      rows.push(line)
+    }
+    if (max && categories.length) {
+      const line = categoryRow(el('span', { 'data-claude-details-swatch': '', 'data-free': '' }), skinText('context-free'), claudeTokens(Math.max(0, max - used)))
+      line.lastChild.textContent = share(Math.max(0, max - used))
+      rows.push(line)
+    }
+    if (usage.compressions !== undefined) rows.push(el('div', { 'data-claude-details-note': '', text: skinText('details-compressions', usage.compressions) }))
+    if (!categories.length) rows.push(el('div', { 'data-claude-details-note': '', text: skinText(breakdownLoading ? 'context-loading' : 'context-empty') }))
+    return section(skinText('details-context'), ...rows)
+  }
+  const connectors = () => {
+    const servers = (facts.servers || []).filter(server => !server.disabled)
+    if (!servers.length) return null
+    const state = server => server.needs_auth ? end(skinText('details-sign-in'), 'warn')
+      : server.status === 'failed' ? end(skinText('details-failed'), 'danger')
+      : server.status === 'connecting' ? end(skinText('details-connecting'))
+      : null
+    const shown = showAllConnectors ? servers : servers.slice(0, CLAUDE_DETAILS_CONNECTORS)
+    const rows = shown.map(server => row(el('span', { 'data-claude-details-badge': '', text: (server.name[0] || '?').toUpperCase() }), text(server.name), state(server)))
+    if (servers.length > CLAUDE_DETAILS_CONNECTORS) {
+      const more = row(null, text(skinText(showAllConnectors ? 'details-show-less' : 'details-show-more')), null, () => { showAllConnectors = !showAllConnectors; render() })
+      more.setAttribute('data-claude-details-more', '')
+      rows.push(more)
+    }
+    return section(skinText('details-connectors'), ...rows)
+  }
+  const changes = () => {
+    const git = facts.git
+    if (!git || !(git.added || git.removed || git.changed || git.conflicted)) return null
+    const counts = el('span', { 'data-claude-details-text': '' },
+      el('span', { 'data-claude-diff-added': '', text: '+' + (git.added || 0) }), ' ',
+      el('span', { 'data-claude-diff-removed': '', text: '−' + (git.removed || 0) }))
+    // Opens the Changes pane (its tab when it is already open).
+    const open = () => {
+      const tab = doc.querySelector("[data-claude-side-tab='review']")
+      const tool = doc.querySelector("[data-claude-pane-tool='diff']")
+      if (tab) tab.click()
+      else if (tool?.getAttribute('aria-pressed') !== 'true') tool?.click()
+    }
+    return section(skinText('details-changes'), row(icon('diff'), counts, null, open))
+  }
+  const tasks = () => {
+    const live = facts.tasks?.subagents || []
+    const failed = facts.tasks?.delegations || []
+    if (!live.length && !failed.length) return null
+    const now = Date.now() / 1000
+    const rows = live.map(task => row(icon('task'), text(task.goal || task.last_tool || skinText('details-task')), task.started_at ? end(claudeElapsed(now - task.started_at)) : null))
+    if (failed.length) rows.push(row(icon('failed'), text(skinText('details-failed-count', failed.length)), null))
+    return section(skinText('details-tasks'), ...rows)
+  }
+  const render = () => {
+    if (!panel) return
+    panel.replaceChildren(...[environment(), context(), connectors(), changes(), tasks()].filter(Boolean))
+  }
+  const refresh = async () => {
+    const cwd = String(read(api?.state?.cwd) || '')
+    const sessionId = read(api?.state?.focusedSessionId)
+    const ask = (method, params) => api?.request ? api.request(method, params).catch(() => null) : null
+    const [git, servers, list, connections] = await Promise.all([
+      cwd ? (win.hermesDesktop?.git?.repoStatus ? win.hermesDesktop.git.repoStatus(cwd).catch(() => null) : win.hermesDesktop?.api ? win.hermesDesktop.api({ path: '/api/git/status?cwd=' + encodeURIComponent(cwd) }).catch(() => null) : null) : null,
+      ask('mcp.servers.status', {}),
+      sessionId ? ask('subagent.list', { session_id: sessionId }) : null,
+      api?.connections ? api.connections().catch(() => null) : null
+    ])
+    if (!panel) return
+    facts = { git, servers: servers?.servers || null, tasks: list, connections }
+    render()
+  }
+  // Its left edge follows the conversation's right one.
+  const place = () => {
+    const main = doc.querySelector("[data-tree-group='grp-main']")?.getBoundingClientRect()
+    const right = main && main.width ? Math.max(0, Math.round(win.innerWidth - main.right)) + 'px' : '0px'
+    if (root.style.getPropertyValue('--cs-details-right') !== right) root.style.setProperty('--cs-details-right', right)
+  }
+  const sync = () => doc.querySelector("[data-claude-pane-tool='details']")?.setAttribute('aria-pressed', String(Boolean(panel)))
+  // The poll skips a hidden window; coming back catches the panel up at once.
+  const onVisibilityChange = () => {
+    if (!panel || doc.hidden) return
+    place()
+    refresh()
+  }
+  const close = () => {
+    panel?.remove()
+    panel = null
+    win.clearInterval(poll)
+    doc.removeEventListener('visibilitychange', onVisibilityChange)
+    win.clearTimeout(breakdownTimer)
+    breakdownSeq++
+    offUsage?.()
+    offUsage = null
+    root.removeAttribute(OPEN)
+    root.style.removeProperty('--cs-details-right')
+    sync()
+  }
+  const open = () => {
+    panel = el('aside', { 'data-claude-details': '', 'aria-label': skinText('Session details') })
+    doc.body.append(panel)
+    root.setAttribute(OPEN, '')
+    place()
+    render()
+    refresh()
+    // Usage streams in; the rest is read again every few seconds while open.
+    const offs = [api?.state?.focusedUsage?.listen?.(render), api?.state?.busy?.listen?.(() => loadBreakdown()), api?.state?.activeSessionId?.listen?.(() => loadBreakdown())]
+    offUsage = () => offs.forEach(off => off?.())
+    loadBreakdown()
+    win.hermesDesktop?.api?.({ path: '/api/model/info' }).then(info => { modelWindow = Number(info?.effective_context_length) || 0; if (panel) render() }, () => {})
+    poll = win.setInterval(() => {
+      if (doc.hidden) return
+      place()
+      refresh()
+    }, 5000)
+    doc.addEventListener('visibilitychange', onVisibilityChange)
+    sync()
+  }
+  const onToggle = () => { if (panel) close(); else open() }
+  // The card (side panel open) closes on a press outside it, as Claude's.
+  const onOutside = event => {
+    if (!panel || !root.hasAttribute('data-claude-panel-frame')) return
+    if (panel.contains(event.target) || event.target.closest?.("[data-claude-pane-tool='details']")) return
+    close()
+  }
+  doc.addEventListener('pointerdown', onOutside, true)
+  // The side panel opening or closing moves the conversation's edge.
+  const frameWatch = new win.MutationObserver(() => { if (panel) place() })
+  frameWatch.observe(root, { attributes: true, attributeFilter: ['data-claude-panel-frame'] })
+  const onResize = () => { if (panel) place() }
+  root.addEventListener('claude-session-details', onToggle)
+  win.addEventListener('resize', onResize)
+  const stopLanguage = onSkinLanguageChange(win, render)
+  const hole = el('div', { 'data-claude-details-hole': '', 'aria-hidden': 'true' })
+  doc.body.append(hole)
+  return () => {
+    hole.remove()
+    stopLanguage()
+    root.removeEventListener('claude-session-details', onToggle)
+    doc.removeEventListener('pointerdown', onOutside, true)
+    frameWatch.disconnect()
+    win.removeEventListener('resize', onResize)
+    close()
   }
 }
 
@@ -19884,11 +23778,12 @@ function installClaudeAccountRow({ host: api = host, document: doc = document, w
   const profileName = () => String(api?.state?.profile?.get?.() || 'default')
   // The agent's own name and face: profile.yaml display_name (or the Bots
   // title) and its avatar asset, read through the gateway like Hermes Bots.
-  let identity = { key: '', name: '', avatar: '' }, identityRun = 0, identityRetries = 0, identityRetry = 0
+  let identity = { key: '', name: '', avatar: '' }, identityRun = 0, identityRetries = 0, identityRetry = 0, identityPendingKey = ''
   const agentName = () => identity.name || profileName()
   const loadIdentity = async () => {
     const profile = profileName(), key = `${api?.state?.connectionId?.get?.() || ''}/${profile}`
-    if (identity.key === key || typeof api?.request !== 'function') return
+    if (identity.key === key || identityPendingKey === key || typeof api?.request !== 'function') return
+    identityPendingKey = key
     const run = ++identityRun
     // A key is only cached once the gateway answered: a request made while
     // the backend is still starting (app launch, reconnect, update) must be
@@ -19900,9 +23795,8 @@ function installClaudeAccountRow({ host: api = host, document: doc = document, w
       const entry = (listing?.profiles || []).find(row => (row?.name || 'default') === profile)
       identity = { key, name: '', avatar: '' }
       identityRetries = 0
-      if (!entry) { if (row) row.dataset.claudeIdentity = 'no-profile'; return paint() }
+      if (!entry) return paint()
       identity = { key, name: String(entry.display_name || entry.bot_title || '').trim(), avatar: '' }
-      if (row) row.dataset.claudeIdentity = identity.name ? 'named' : 'unnamed'
       paint()
       if (!entry.has_avatar) return
       const asset = await api.request('profiles.get_asset', { name: entry.name, asset: 'avatar' })
@@ -19914,12 +23808,13 @@ function installClaudeAccountRow({ host: api = host, document: doc = document, w
       // Name and initial stay on the profile id until a retry. A request made
       // while the gateway is still starting can fail with the gateway already
       // reported open, so no state change would retry it: retry here.
-      if (row) row.dataset.claudeIdentity = `error: ${String(error?.message || error).slice(0, 80)}`
       if (run === identityRun && identityRetries++ < 10) identityRetry = win.setTimeout(() => { if (!disposed) void loadIdentity() }, 3000)
+    } finally {
+      if (run === identityRun) identityPendingKey = ''
     }
   }
   const openSettings = () => {
-    const native = doc.querySelector("[data-titlebar-cluster] button[aria-label='Open settings']")
+    const native = doc.querySelector(localizedLabels("[data-titlebar-cluster] button[aria-label='Open settings']"))
     if (native) native.click()
     else api?.navigate?.('/settings')
   }
@@ -19960,7 +23855,7 @@ function installClaudeAccountRow({ host: api = host, document: doc = document, w
   // Gateways take the place of Claude's workspace list. Hermes' own statusbar
   // switcher owns the actual switch (local-device consent, error toasts), so a
   // pick opens that native menu and selects the matching row.
-  const nextFrame = () => new Promise(resolve => win.requestAnimationFrame(() => resolve()))
+  const nextFrame = () => nextAnimationFrame(win)
   const nativeGatewayTrigger = () => doc.querySelector("[data-slot='connection-switcher'] button[aria-haspopup='menu']")
   const activeGatewayLabel = () => {
     const label = nativeGatewayTrigger()?.getAttribute('aria-label') || ''
@@ -19998,7 +23893,7 @@ function installClaudeAccountRow({ host: api = host, document: doc = document, w
     const active = activeGatewayLabel()
     if (connections.length > 1) for (const connection of connections) {
       const label = String(connection.label || connection.id)
-      const tag = { local: 'Local', remote: 'Remote', ssh: 'SSH', cloud: 'Cloud' }[connection.kind] || ''
+      const tag = { local: skinText('gateway-local'), remote: skinText('gateway-remote'), ssh: 'SSH', cloud: skinText('gateway-cloud') }[connection.kind] || ''
       const button = item(label, () => viaNativeGatewayMenu(native =>
         // A native row's text is its label alone, so the match is exact: a
         // label inside another ('Lab' in 'Home Lab') must not pick that one.
@@ -20016,17 +23911,30 @@ function installClaudeAccountRow({ host: api = host, document: doc = document, w
   // Like Claude's "Organization settings", gateway management sits with Settings.
   const manageGateways = () => viaNativeGatewayMenu(native =>
     [...native.querySelectorAll("[role='menuitem']")].pop()).then(opened => { if (!opened) openSettings() })
-  // Settings' own shortcut, the user's rebinding first: ⌘, on a Mac, Ctrl+, elsewhere.
-  const settingsHint = () => {
-    const keys = claudeKeybind(win, 'nav.settings', 'mod+,')
-    return keys.join(/Mac/i.test(win.navigator?.platform || '') ? '' : '+')
+  // Hermes' statusbar ⌘ button toggles the Command Center (closing it returns
+  // to the previous route); with the bar off, the route opens it.
+  const openCommandCenter = () => {
+    const native = doc.querySelector("[data-slot='statusbar'] button:has(svg[class*='tabler-icon-command'])")
+    if (native) native.click()
+    else api?.navigate?.('/command-center')
   }
+  // A shortcut as Hermes binds it, the user's rebinding first: ⌘, on a Mac, Ctrl+, elsewhere.
+  const keyHint = (id, fallback) => claudeKeybind(win, id, fallback).join(/Mac/i.test(win.navigator?.platform || '') ? '' : '+')
+  const settingsHint = () => keyHint('nav.settings', 'mod+,')
   const toggleMenu = () => {
     if (menu) return closeMenu()
     void loadIdentity()
     menu = doc.createElement('div')
     menu.setAttribute('role', 'menu')
     menu.dataset.claudeAccountMenu = ''
+    // Tabbing out of the menu (it sits at the end of <body>) closes it and
+    // lands back on the row rather than wherever the document order leads.
+    menu.addEventListener('focusout', event => {
+      const to = event.relatedTarget
+      if (!menu || !to || menu.contains(to) || row?.contains(to)) return
+      closeMenu()
+      row?.focus()
+    })
     const head = doc.createElement('div')
     head.dataset.claudeAccountMenuHead = ''
     head.textContent = agentName()
@@ -20035,12 +23943,14 @@ function installClaudeAccountRow({ host: api = host, document: doc = document, w
     const separator = doc.createElement('div')
     separator.dataset.claudeAccountSeparator = ''
     separator.setAttribute('role', 'separator')
-    menu.append(head, gateways, separator, item('Settings', openSettings, { hint: settingsHint(), icon: 'settings-gear' }), item('Manage gateways…', manageGateways, { icon: 'server-environment' }), item('Profiles', () => api?.navigate?.('/profiles'), { icon: 'account' }))
+    menu.append(head, gateways, separator, item(skinText('settings'), openSettings, { hint: settingsHint(), icon: 'settings-gear' }), item(skinText('command-center'), openCommandCenter, { hint: keyHint('nav.commandCenter', 'mod+.'), icon: 'dashboard' }), item(skinText('manage-gateways'), manageGateways, { icon: 'server-environment' }), item(skinText('profiles'), () => api?.navigate?.('/profiles'), { icon: 'account' }))
     void fillGateways(gateways)
     doc.body.append(menu)
     const rect = row.getBoundingClientRect()
     // (A sidebar swapped to the right can be narrower than the menu.)
-    menu.style.left = `${Math.max(8, Math.min(rect.left, win.innerWidth - menu.offsetWidth - 8))}px`
+    const rtl = doc.documentElement.dir === 'rtl'
+    const rawLeft = rtl ? rect.right - menu.offsetWidth : rect.left
+    menu.style.left = `${Math.max(8, Math.min(Math.round(rawLeft), Math.max(8, win.innerWidth - menu.offsetWidth - 8)))}px`
     menu.style.bottom = `${win.innerHeight - rect.top + 6}px`
     row.setAttribute('aria-expanded', 'true')
     menu.querySelector('button')?.focus()
@@ -20054,6 +23964,7 @@ function installClaudeAccountRow({ host: api = host, document: doc = document, w
     const set = (selector, text) => { const node = row.querySelector(selector); if (node.textContent !== text) node.textContent = text }
     set('[data-claude-account-name]', name)
     set('[data-claude-account-org]', gateway ? ` · ${gateway}` : '')
+    setAttributeIfChanged(row, 'aria-label', skinText('account-settings'))
     const avatar = row.querySelector('[data-claude-account-avatar]')
     if (identity.avatar) {
       const image = avatar.querySelector('img')
@@ -20073,7 +23984,7 @@ function installClaudeAccountRow({ host: api = host, document: doc = document, w
     row.dataset.claudeAccountRow = ''
     row.setAttribute('aria-haspopup', 'menu')
     row.setAttribute('aria-expanded', 'false')
-    row.setAttribute('aria-label', 'Account and settings')
+    row.setAttribute('aria-label', skinText('account-settings'))
     const avatar = doc.createElement('span')
     avatar.dataset.claudeAccountAvatar = ''
     avatar.setAttribute('aria-hidden', 'true')
@@ -20097,32 +24008,49 @@ function installClaudeAccountRow({ host: api = host, document: doc = document, w
   const place = () => {
     frame = 0
     if (disposed) return
+    if (menu && doc.querySelector("[data-slot='dialog-content'], div.fixed.z-50 [role='dialog'], button[aria-label='Close settings']")) closeMenu()
     const sidebar = doc.querySelector("[data-tour='sessions-sidebar']")
     // Folded to its rail, the zone drops the session list (and with it the
     // sidebar this hangs from): the row and what is placed by it (backend,
     // update) go, as does Hermes' vertical Sessions / Bots on the rail
     // (data-claude-sidebar-folded on the root).
     const zone = (sidebar || doc).closest?.("[data-tree-group='grp-sessions']") || doc.querySelector("[data-tree-group='grp-sessions']")
-    if (zone && zone !== watchedZone) { zoneSize?.disconnect(); watchedZone = zone; zoneSize = win.ResizeObserver ? new win.ResizeObserver(() => schedule()) : null; zoneSize?.observe(zone) }
-    const folded = Boolean(zone) && zone.getBoundingClientRect().width < 120
+    if (zone && zone !== watchedZone) {
+      zoneSize?.disconnect()
+      watchedZone = zone
+      zoneWidth = null
+      zoneSize = win.ResizeObserver ? new win.ResizeObserver(onZoneResize) : null
+      zoneSize?.observe(zone)
+    }
+    const folded = Boolean(zone) && (zoneWidth ?? zone.getBoundingClientRect().width) < 120
     if (doc.documentElement.hasAttribute('data-claude-sidebar-folded') !== folded) doc.documentElement.toggleAttribute('data-claude-sidebar-folded', folded)
-    if (bar && bar.hasAttribute('data-claude-folded') !== folded) bar.toggleAttribute('data-claude-folded', folded)
+    // A narrow window slides the sidebar over the chat while the docked zone
+    // stays a folded rail: the row goes with the sidebar, shown.
+    const overlay = sidebar?.closest("[data-narrow-overlay]") || null
+    const barFolded = folded && !overlay
+    if (bar && bar.hasAttribute('data-claude-folded') !== barFolded) bar.toggleAttribute('data-claude-folded', barFolded)
     if (!sidebar) return
     if (!row) build()
     // Under the Sessions and Bots views both: Hermes cross-fades those as two
     // layers (the hidden one at opacity 0), so the row sits below them, at the
     // foot of the sidebar's zone.
-    const host = zone || sidebar
+    const host = overlay || zone || sidebar
     if (host.lastElementChild !== bar) host.append(bar)
-    if (bar.hasAttribute('data-claude-folded') !== folded) bar.toggleAttribute('data-claude-folded', folded)
+    if (bar.hasAttribute('data-claude-folded') !== barFolded) bar.toggleAttribute('data-claude-folded', barFolded)
     paint()
   }
-  let watchedZone = null, zoneSize = null
+  let watchedZone = null, zoneSize = null, zoneWidth = null
+  const onZoneResize = entries => {
+    const entry = entries[entries.length - 1]
+    zoneWidth = entry.borderBoxSize?.[0]?.inlineSize ?? entry.contentRect.width
+    schedule()
+  }
   const schedule = () => { if (!frame && !disposed) frame = win.requestAnimationFrame(place) }
   const onPointer = event => { if (menu && !menu.contains(event.target) && !row?.contains(event.target)) closeMenu() }
   // The Escape that closes the menu goes no further: Hermes' composer reads an
   // Escape that reaches it with no menu open as "stop the running turn".
   const onKey = event => {
+    if (moveMenuFocus(menu, event)) return
     if (event.key !== 'Escape' || !menu) return
     event.preventDefault()
     event.stopPropagation()
@@ -20131,15 +24059,15 @@ function installClaudeAccountRow({ host: api = host, document: doc = document, w
   }
   // Batches only inside regions Hermes redraws all the time (xterm, thread, editor, diffs)
   // never change what this places; they used to wake it many times a second.
-  const outside = records => records.some(record => { const node = record.target.nodeType === 1 ? record.target : record.target.parentElement; return !node?.closest(".xterm, [data-slot='thread'], .cm-editor, [data-claude-changes-diffs], [contenteditable='true'], textarea") })
-  const observer = new win.MutationObserver(records => { if (outside(records)) schedule() })
-  observer.observe(doc.body, { childList: true, subtree: true })
+  const observer = watchBodyOutsideRegions(win, doc, ".xterm, [data-slot='thread'], .cm-editor, [data-claude-changes-diffs], [contenteditable='true'], textarea", schedule)
   const refresh = () => { paint(); void loadIdentity() }
   const offProfile = api?.state?.profile?.subscribe?.(refresh)
   const offConnection = api?.state?.connectionId?.subscribe?.(refresh)
   const offGateway = api?.state?.gateway?.subscribe?.(state => { if (state === 'open') refresh() })
+  const onRouteChange = () => closeMenu()
   doc.addEventListener('pointerdown', onPointer, true)
   doc.addEventListener('keydown', onKey, true)
+  win.addEventListener('hashchange', onRouteChange)
   place()
   return () => {
     disposed = true
@@ -20154,10 +24082,196 @@ function installClaudeAccountRow({ host: api = host, document: doc = document, w
     win.clearTimeout(identityRetry)
     doc.removeEventListener('pointerdown', onPointer, true)
     doc.removeEventListener('keydown', onKey, true)
+    win.removeEventListener('hashchange', onRouteChange)
     closeMenu()
     bar?.remove()
     bar = row = null
   }
+}
+
+function readSkinSettingsGroup(key, defaults) {
+  let stored = {}
+  try { stored = JSON.parse(readSkinStoredText(globalThis.window, key) || '{}') || {} } catch { stored = {} }
+  return { ...defaults, ...stored }
+}
+
+function writeSkinSettingsGroup(key, defaults, name, value) {
+  const updated = { ...readSkinSettingsGroup(key, defaults), [name]: value }
+  writeSkinStoredText(globalThis.window, key, JSON.stringify(updated))
+  announceSkinSettingsChange(key)
+}
+
+function skinGroupToggle(key, defaults, name, label) {
+  return {
+    type: 'toggle',
+    label,
+    read: () => Boolean(readSkinSettingsGroup(key, defaults)[name]),
+    write: on => writeSkinSettingsGroup(key, defaults, name, on)
+  }
+}
+
+function skinGroupChoice(key, defaults, name, title, options) {
+  return {
+    type: 'choice',
+    title,
+    options,
+    read: () => String(readSkinSettingsGroup(key, defaults)[name]),
+    write: id => {
+      const option = options.find(entry => entry.id === id)
+      if (option) writeSkinSettingsGroup(key, defaults, name, option.value)
+    }
+  }
+}
+
+function skinSettingsPageRows({ openGreetingName }) {
+  const positions = [{ id: 'auto', value: 'auto', label: 'Automatic' }, { id: 'left', value: 'left', label: 'Left' }, { id: 'right', value: 'right', label: 'Right' }]
+  const general = [
+    {
+      type: 'choice',
+      title: 'Composer width',
+      options: COMPOSER_WIDTH_STEPS.map(([mode, label]) => ({ id: mode, value: mode, label })),
+      read: readComposerWidthMode,
+      write: setComposerWidthMode
+    },
+    {
+      type: 'toggle',
+      label: 'Pinned user messages',
+      read: () => readPinnedUserMessagesMode() === 'hermes',
+      write: on => setPinnedUserMessagesMode(on ? 'hermes' : 'off')
+    },
+    {
+      type: 'toggle',
+      label: 'Clean transcript',
+      read: () => readCleanTranscriptMode() === 'on',
+      write: on => setCleanTranscriptMode(on ? 'on' : 'off')
+    },
+    {
+      type: 'choice',
+      title: 'Transcript style',
+      options: [['default', 'Default'], ['terminal', 'Terminal']].map(([id, label]) => ({ id, value: id, label })),
+      read: readTranscriptStyleMode,
+      write: setTranscriptStyleMode
+    },
+    {
+      type: 'toggle',
+      label: 'ASCII backdrop',
+      read: () => readAsciiBackdropMode() === 'on',
+      write: on => setAsciiBackdropMode(on ? 'on' : 'off')
+    },
+    { type: 'name', title: 'your-name', read: () => readGreetingName() || skinText('Not set'), open: openGreetingName }
+  ]
+  const files = [
+    skinGroupChoice(CLAUDE_FILES_SETTINGS_KEY, CLAUDE_FILES_DEFAULTS, 'treePosition', 'File tree position', positions),
+    skinGroupToggle(CLAUDE_FILES_SETTINGS_KEY, CLAUDE_FILES_DEFAULTS, 'previewTabs', 'Preview tabs'),
+    skinGroupToggle(CLAUDE_FILES_SETTINGS_KEY, CLAUDE_FILES_DEFAULTS, 'autoSave', 'Auto save'),
+    skinGroupToggle(CLAUDE_FILES_SETTINGS_KEY, CLAUDE_FILES_DEFAULTS, 'tabIndents', 'Tab key indents'),
+    skinGroupToggle(CLAUDE_FILES_SETTINGS_KEY, CLAUDE_FILES_DEFAULTS, 'wordWrap', 'Word wrap'),
+    skinGroupToggle(CLAUDE_FILES_SETTINGS_KEY, CLAUDE_FILES_DEFAULTS, 'indentGuides', 'Indent guides'),
+    skinGroupToggle(CLAUDE_FILES_SETTINGS_KEY, CLAUDE_FILES_DEFAULTS, 'showWhitespace', 'Show whitespace'),
+    skinGroupToggle(CLAUDE_FILES_SETTINGS_KEY, CLAUDE_FILES_DEFAULTS, 'scrollPastEnd', 'Scroll past end'),
+    skinGroupChoice(CLAUDE_FILES_SETTINGS_KEY, CLAUDE_FILES_DEFAULTS, 'tabSize', 'Tab size', [2, 4, 8].map(size => ({ id: String(size), value: size, label: String(size) })))
+  ]
+  const terminal = [
+    skinGroupChoice(CLAUDE_TERMINAL_SETTINGS_KEY, CLAUDE_TERMINAL_DEFAULTS, 'cursorStyle', 'Cursor style',
+      [['block', 'Block'], ['bar', 'Bar'], ['underline', 'Underline']].map(([id, label]) => ({ id, value: id, label }))),
+    skinGroupToggle(CLAUDE_TERMINAL_SETTINGS_KEY, CLAUDE_TERMINAL_DEFAULTS, 'cursorBlink', 'Blink cursor'),
+    skinGroupToggle(CLAUDE_TERMINAL_SETTINGS_KEY, CLAUDE_TERMINAL_DEFAULTS, 'copyOnSelect', 'Copy on select'),
+    skinGroupChoice(CLAUDE_TERMINAL_SETTINGS_KEY, CLAUDE_TERMINAL_DEFAULTS, 'scrollback', 'Scrollback',
+      [1000, 5000, 10000].map(size => ({ id: String(size), value: size, label: skinText('lines', size.toLocaleString(skinIntlLocale())) })))
+  ]
+  const changes = [
+    skinGroupChoice(CLAUDE_CHANGES_SETTINGS_KEY, CLAUDE_CHANGES_DEFAULTS, 'listPosition', 'File list position', positions),
+    skinGroupToggle(CLAUDE_CHANGES_SETTINGS_KEY, CLAUDE_CHANGES_DEFAULTS, 'groupByFolder', 'Group files by folder'),
+    skinGroupToggle(CLAUDE_CHANGES_SETTINGS_KEY, CLAUDE_CHANGES_DEFAULTS, 'separateGenerated', 'Separate test, build, and generated files'),
+    skinGroupToggle(CLAUDE_CHANGES_SETTINGS_KEY, CLAUDE_CHANGES_DEFAULTS, 'sideBySide', 'Side by side'),
+    skinGroupToggle(CLAUDE_CHANGES_SETTINGS_KEY, CLAUDE_CHANGES_DEFAULTS, 'wordWrap', 'Word wrap'),
+    skinGroupToggle(CLAUDE_CHANGES_SETTINGS_KEY, CLAUDE_CHANGES_DEFAULTS, 'highlightWords', 'Highlight changed words'),
+    skinGroupToggle(CLAUDE_CHANGES_SETTINGS_KEY, CLAUDE_CHANGES_DEFAULTS, 'hideWhitespace', 'Hide whitespace changes'),
+    skinGroupToggle(CLAUDE_CHANGES_SETTINGS_KEY, CLAUDE_CHANGES_DEFAULTS, 'hermesView', 'Hermes view')
+  ]
+  return { general, files, terminal, changes }
+}
+
+function useSkinSettingsRevision() {
+  const [revision, setRevision] = React.useState(0)
+  React.useEffect(() => {
+    const target = globalThis.window
+    const refresh = () => setRevision(value => value + 1)
+    target.addEventListener(skinSettingsChangedEvent(), refresh)
+    return () => target.removeEventListener(skinSettingsChangedEvent(), refresh)
+  }, [])
+  return revision
+}
+
+function renderSkinSettingRow(row) {
+  if (row.type === 'toggle') {
+    return React.createElement(hermesSdk.ToggleRow, { label: skinText(row.label), checked: row.read(), onChange: on => row.write(Boolean(on)) })
+  }
+  if (row.type === 'choice') {
+    const segmented = React.createElement(hermesSdk.SegmentedControl, {
+      options: row.options.map(option => ({ id: option.id, label: skinText(option.label) })),
+      value: row.read(),
+      sizing: 'content',
+      onChange: id => row.write(id)
+    })
+    return React.createElement(hermesSdk.ListRow, { title: skinText(row.title), action: segmented })
+  }
+  const change = React.createElement(hermesSdk.Button, { type: 'button', variant: 'outline', size: 'sm', onClick: () => row.open() }, skinText('Change…'))
+  return React.createElement(hermesSdk.ListRow, { title: skinText(row.title), description: row.read(), action: change })
+}
+
+function SkinSettingsRows({ rows }) {
+  useSkinSettingsRevision()
+  return React.createElement('div', null, ...rows.map(renderSkinSettingRow))
+}
+
+function skinSettingsPageSupported(ctx) {
+  if (!ctx || typeof ctx.registerSettingsPage !== 'function') return false
+  if (typeof React === 'undefined' || !React || typeof React.createElement !== 'function') return false
+  if (typeof React.useState !== 'function' || typeof React.useEffect !== 'function') return false
+  if (typeof hermesSdk === 'undefined' || !hermesSdk) return false
+  return ['ToggleRow', 'ListRow', 'SegmentedControl', 'Button'].every(name => Boolean(hermesSdk[name]))
+}
+
+function registerSkinSettingsPage(ctx, { openGreetingName }) {
+  if (!skinSettingsPageSupported(ctx)) return null
+  const rows = skinSettingsPageRows({ openGreetingName })
+  const rowsPage = list => () => React.createElement(SkinSettingsRows, { rows: list })
+  const register = () => ctx.registerSettingsPage({
+    id: 'settings',
+    title: 'Claude Skin',
+    icon: 'paintcan',
+    render: rowsPage(rows.general),
+    children: [
+      { id: 'files', title: skinText('files'), render: rowsPage(rows.files) },
+      { id: 'terminal', title: skinText('pane-terminal'), render: rowsPage(rows.terminal) },
+      { id: 'changes', title: skinText('details-changes'), render: rowsPage(rows.changes) }
+    ]
+  })
+  // Sub-page titles are plain strings to Hermes: a language switch registers
+  // the page again under the same id, with the new titles.
+  let unregister = register()
+  const stopLanguage = globalThis.window ? onSkinLanguageChange(globalThis.window, () => {
+    if (typeof unregister === 'function') unregister()
+    unregister = register()
+  }) : () => {}
+  ctx.onDispose?.(stopLanguage)
+  return () => unregister?.()
+}
+
+function skinRepeater(ctx) {
+  if (typeof ctx.setInterval === 'function') return (task, delay) => ctx.setInterval(task, delay)
+  return (task, delay) => {
+    const timer = globalThis.setInterval(task, delay)
+    return () => globalThis.clearInterval(timer)
+  }
+}
+
+function adoptSkinStorage(ctx) {
+  pluginStorage = ctx.storage
+  let legacyStorage = null
+  try { legacyStorage = globalThis.window?.localStorage ?? null } catch { legacyStorage = null }
+  skinStorageReady = migrateLegacySkinStorage(ctx.storage, legacyStorage)
 }
 
 export default {
@@ -20174,14 +24288,24 @@ export default {
       ctx.register({ id: 'theme', area: THEMES_AREA, data: CLAUDE_THEME })
       return
     }
-    pluginStorage = ctx.storage
+    // One installer that throws (an older host without an API, a DOM not
+    // ready) must not cost the skin its sheet, theme and settings below.
+    const installSafely = (name, install) => {
+      try {
+        ctx.onDispose(install())
+      } catch (error) {
+        console.warn('[claude-chat-look] ' + name + ' failed', error)
+      }
+    }
+    adoptSkinStorage(ctx)
+    if (globalThis.document?.head) installSafely('skin text', () => installSkinText({ i18n: ctx.i18n }))
     // The updater lives as long as the plugin does, whatever page is showing.
     const updater = createSkinUpdater(ctx.storage)
     ctx.onDispose(() => updater.dispose())
     if (globalThis.document?.body) updater.start()
-    if (globalThis.document?.body) ctx.onDispose(installClaudeHasMarks())
-    if (globalThis.document?.body) ctx.onDispose(installClaudeAccountRow())
-    if (globalThis.document?.body) ctx.onDispose(installClaudeApprovalDock())
+    if (globalThis.document?.body) installSafely('has marks', installClaudeHasMarks)
+    if (globalThis.document?.body) installSafely('account row', installClaudeAccountRow)
+    if (globalThis.document?.body) installSafely('approval dock', installClaudeApprovalDock)
     if (globalThis.document?.body) {
       // Claude's update strip, at the foot of the sidebar above the account
       // row (as on Claude's bottom tray), placed with Hermes' own update rows.
@@ -20191,14 +24315,24 @@ export default {
       document.body.append(strip)
       const unmount = updater.mount(strip)
       ctx.onDispose(() => { unmount(); strip.remove() })
-      ctx.onDispose(installClaudeBackendDock({ skin: strip }))
+      installSafely('backend dock', () => installClaudeBackendDock({ skin: strip }))
     }
     // The skin's settings, listed once: each is a row in Hermes' command
     // palette and in Claude's search dialog. (Ids and labels are what users
     // have bound and searched for; they stay as they are.)
     const words = list => ['claude', 'skin', ...list.split(' ')]
     // A two-way setting: the current value, shown by its word, and the other.
-    const flip = (read, write, [one, other], shown) => ({ detail: () => shown[read()], run: () => write(read() === one ? other : one) })
+    let cancelGreetingDialogTimer = () => {}
+    const openGreetingNameSoon = () => {
+      cancelGreetingDialogTimer()
+      if (typeof ctx.setTimeout === 'function') {
+        cancelGreetingDialogTimer = ctx.setTimeout(openGreetingNameDialog, 60)
+        return
+      }
+      const timer = globalThis.setTimeout(openGreetingNameDialog, 60)
+      cancelGreetingDialogTimer = () => globalThis.clearTimeout(timer)
+    }
+    const flip = (read, write, [one, other], shown) => ({ detail: () => skinText(shown[read()]), run: () => write(read() === one ? other : one) })
     const skinSettings = [
       { id: 'toggle-composer-width', label: 'Claude Skin: Composer width', keywords: words('composer width narrow full hermes'),
         detail: () => COMPOSER_WIDTH_MODES[readComposerWidthMode()].label,
@@ -20207,41 +24341,50 @@ export default {
         ...flip(readPinnedUserMessagesMode, setPinnedUserMessagesMode, ['hermes', 'off'], { hermes: 'Hermes', off: 'Off' }) },
       { id: 'toggle-clean-transcript', label: 'Claude Skin: Clean transcript', keywords: words('clean transcript tool calls interim messages'),
         ...flip(readCleanTranscriptMode, setCleanTranscriptMode, ['on', 'off'], { on: 'On', off: 'Off' }) },
-      { id: 'toggle-ascii-backdrop', label: 'Claude Skin: ASCII backdrop',
-        keywords: [...words('ascii backdrop glyphs water spring summer autumn fall winter halloween christmas'), 'new year', ...'newyear fireworks seasonal season holiday scene empty landing'.split(' ')],
-        detail: () => asciiBackdropLabel(),
-        run: () => setAsciiBackdropMode(ASCII_BACKDROP_MODES[readAsciiBackdropMode()].next) },
+      { id: 'toggle-transcript-style', label: 'Claude Skin: Transcript style', keywords: words('transcript style terminal monospace default'),
+        ...flip(readTranscriptStyleMode, setTranscriptStyleMode, ['default', 'terminal'], { default: 'Default', terminal: 'Terminal' }) },
+      { id: 'toggle-ascii-backdrop', label: 'Claude Skin: ASCII backdrop', keywords: words('ascii backdrop glyphs water ripple empty landing'),
+        ...flip(readAsciiBackdropMode, setAsciiBackdropMode, ['on', 'off'], { on: 'On', off: 'Off' }) },
       // Its dialog has a field to type in: the palette closes before it opens.
       { id: 'set-greeting-name', label: 'Claude Skin: Your name', keywords: words('name greeting hello welcome user landing'), opens: true,
-        detail: () => readGreetingName() || 'Not set',
-        run: () => globalThis.setTimeout(openGreetingNameDialog, 60) }
+        detail: () => readGreetingName() || skinText('Not set'),
+        run: openGreetingNameSoon }
     ]
+    ctx.onDispose(() => {
+      cancelGreetingDialogTimer()
+      closeGreetingNameDialog?.()
+    })
     if (globalThis.document?.body) {
-      ctx.onDispose(installClaudeAsciiBackdrop())
-      const search = installClaudeSearchDialog({ host, runAction: ctx.runAction, listActions: ctx.listActions, settings: skinSettings })
-      ctx.onDispose(search.dispose)
-      ctx.onDispose(installClaudeSidebarMore({ runAction: ctx.runAction, openSearch: search.open }))
-      ctx.onDispose(installClaudeTitleMenu())
-      ctx.onDispose(installClaudeTranscript())
-      ctx.onDispose(installClaudeModelPill())
-      ctx.onDispose(installClaudeToolPayload())
-      ctx.onDispose(installClaudeToolStacks())
-      ctx.onDispose(installClaudeContextRing())
-      ctx.onDispose(installClaudeComposerBox())
-      ctx.onDispose(installClaudeVoiceTips())
-      ctx.onDispose(installClaudeHeaderTips())
-      ctx.onDispose(installClaudeSidebarHistory())
-      ctx.onDispose(installClaudeTitlebarState())
-      ctx.onDispose(installClaudeSidebarPeek())
-      ctx.onDispose(installClaudeSidebarScrollFade())
-      ctx.onDispose(installClaudeVoiceEngineHover())
-      ctx.onDispose(installClaudeToastEscape())
+      installSafely('ascii backdrop', installClaudeAsciiBackdrop)
+      // A failed search install leaves openSearch undefined; the More menu checks for it.
+      let openSearch
+      installSafely('search dialog', () => {
+        const search = installClaudeSearchDialog({ host, runAction: ctx.runAction, listActions: ctx.listActions, settings: skinSettings })
+        openSearch = search.open
+        return search.dispose
+      })
+      installSafely('sidebar more', () => installClaudeSidebarMore({ runAction: ctx.runAction, openSearch }))
+      installSafely('title menu', installClaudeTitleMenu)
+      installSafely('transcript', installClaudeTranscript)
+      installSafely('model pill', installClaudeModelPill)
+      installSafely('tool payload', installClaudeToolPayload)
+      installSafely('tool stacks', installClaudeToolStacks)
+      installSafely('context ring', installClaudeContextRing)
+      installSafely('session details', installClaudeSessionDetails)
+      installSafely('composer box', installClaudeComposerBox)
+      installSafely('voice tips', installClaudeVoiceTips)
+      installSafely('header tips', installClaudeHeaderTips)
+      installSafely('sidebar history', installClaudeSidebarHistory)
+      installSafely('sidebar peek', installClaudeSidebarPeek)
+      installSafely('sidebar scroll fade', installClaudeSidebarScrollFade)
+      installSafely('voice engine hover', installClaudeVoiceEngineHover)
+      installSafely('toast escape', installClaudeToastEscape)
     }
-    if (globalThis.document?.body) ctx.onDispose(installClaudePaneTools({ runAction: ctx.runAction, listActions: ctx.listActions, paneVisibility: host.paneVisibility, revealPane: host.revealPane, undismissPane: host.undismissPane, workspace: host.state?.cwd, pluginDecisions: host.pluginDecisions }))
-    if (globalThis.document?.body) ctx.onDispose(installClaudeTerminalHeader())
-    if (globalThis.document?.body) ctx.onDispose(installClaudeFileBrowser())
-    if (globalThis.document?.body) ctx.onDispose(installClaudeBrowserAnnotate())
-    if (globalThis.document?.body) ctx.onDispose(installClaudeChanges({ state: host.state }))
+    if (globalThis.document?.body) installSafely('pane tools', () => installClaudePaneTools({ runAction: ctx.runAction, listActions: ctx.listActions, paneVisibility: host.paneVisibility, revealPane: host.revealPane, undismissPane: host.undismissPane, workspace: host.state?.cwd, pluginDecisions: host.pluginDecisions }))
+    if (globalThis.document?.body) installSafely('terminal header', installClaudeTerminalHeader)
+    if (globalThis.document?.body) installSafely('file browser', installClaudeFileBrowser)
+    if (globalThis.document?.body) installSafely('browser annotate', installClaudeBrowserAnnotate)
+    if (globalThis.document?.body) installSafely('changes', () => installClaudeChanges({ state: host.state }))
     let uninstallStyle
     let disposed = false
     ctx.onDispose(() => {
@@ -20252,10 +24395,11 @@ export default {
     // gone by then, and the <style> it finds is taken over, not doubled. It
     // belongs to the page, not to any slot a route mounts.
     if (globalThis.document?.body) queueMicrotask(() => {
-      if (!disposed) uninstallStyle = installChatStyleRuntime()
+      if (!disposed) uninstallStyle = installChatStyleRuntime({ repeat: skinRepeater(ctx) })
     })
 
     ctx.register({ id: 'theme', area: THEMES_AREA, data: CLAUDE_THEME })
+    registerSkinSettingsPage(ctx, { openGreetingName: openGreetingNameSoon })
     for (const setting of skinSettings) {
       ctx.register({
         id: setting.id,
@@ -20277,6 +24421,7 @@ const UPDATE_REPO = 'MrSakal/hermes-claude-skin'
 const UPDATE_FEED = `https://api.github.com/repos/${UPDATE_REPO}/releases`
 const UPDATE_TAKES_BETAS = /-beta\.\d+$/.test(BUILD_ID)
 const UPDATE_INTERVAL_MS = 3_600_000
+const UPDATE_PAGE_SIZE = 30
 // The release asset must stay under this (and so must Hermes' text writes).
 const UPDATE_LIMIT = 1_000_000
 // How long a written update may wait for Hermes to reload it before the
@@ -20288,7 +24433,6 @@ const UPDATE_RECEIPT_KEY = 'update-pending'
 const UPDATE_CACHE_KEY = 'update-cache:' + UPDATE_REPO
 const UPDATE_DONE_KEY = 'last-update'
 const UPDATE_BACKUP_FILE = 'update-rollback.js'
-const UPDATE_STAGED_FILE = 'update-staged.js'
 const UPDATE_CSS = `
 .claude-update-button{box-sizing:border-box;position:relative;display:flex;align-items:center;gap:4px;width:100%;height:28px;min-width:0;padding:0 8px 0 6px;border:0;border-radius:6px;background:var(--cs-profile-hover,var(--ui-row-hover-background,rgb(128 128 128 / 12%)));color:var(--cs-ink-2,var(--ui-text-secondary,#666));font:inherit;font-size:13px;line-height:20px;text-align:start;cursor:pointer;outline:none}
 .claude-update-button[hidden]{display:none!important}
@@ -20304,8 +24448,9 @@ button.claude-update-button:hover .claude-update-arrow{color:var(--cs-ink-2,var(
 .claude-update-status{padding-inline-start:2px;cursor:default}
 .claude-update-lead{display:grid;flex:none;place-items:center;width:24px;height:24px;color:var(--ui-accent,#D97757)}
 .claude-update-spinner{box-sizing:border-box;width:16px;height:16px;border:1.5px solid currentColor;border-top-color:transparent;border-radius:50%;animation:claude-update-spin .8s linear infinite}
-.claude-update-tip{position:fixed;z-index:2147483000;box-sizing:border-box;max-width:280px;padding:4px 8px;border:1px solid var(--cs-edge,var(--ui-stroke-tertiary,#e5e5e5));border-radius:7px;background:var(--cs-raised,var(--ui-editor-surface-background,#fff));box-shadow:0 4px 14px color-mix(in srgb,black 28%,transparent);color:var(--cs-ink,var(--ui-text-primary,#171717));font-size:12px;font-weight:400;line-height:16px;white-space:nowrap;pointer-events:none}
-.claude-update-panel{box-sizing:border-box;position:fixed;z-index:10000;overflow:auto;overscroll-behavior:contain;width:320px;max-height:320px;padding:0 18px;border:0;border-radius:10px;background:var(--cs-menu-bg,var(--cs-card,var(--ui-editor-surface-background,#fff)));color:var(--cs-ink,var(--ui-text-primary,#171717));box-shadow:0 0 0 1px var(--cs-menu-edge,var(--ui-stroke-secondary,#e5e5e5)),0 8px 24px var(--cs-menu-shadow,#0000001f),0 2px 6px #00000014;font:13px/19px var(--font-sans,system-ui),sans-serif;scrollbar-width:thin;scrollbar-color:var(--ui-stroke-secondary,#ccc) transparent}
+.claude-update-tip{position:fixed;z-index:2147483000;box-sizing:border-box;max-width:280px;padding:3px 8px;border:0;border-radius:6px;background:var(--cs-tip-fill,var(--cs-raised,var(--ui-editor-surface-background,#fff)));box-shadow:inset 0 0 0 1px var(--cs-tip-ring,var(--cs-edge,var(--ui-stroke-tertiary,#e5e5e5))),0 1px 2px rgb(11 11 11 / 6%),0 2px 8px rgb(0 0 0 / 24%);color:var(--cs-tip-ink,var(--cs-ink,var(--ui-text-primary,#171717)));font-size:13px;font-weight:400;line-height:18px;white-space:nowrap;pointer-events:none}
+.claude-update-tip[data-wrap]{width:max-content;max-width:240px;white-space:normal;overflow-wrap:anywhere}
+.claude-update-panel{box-sizing:border-box;position:fixed;z-index:10000;overflow:auto;overscroll-behavior:contain;width:320px;max-height:320px;padding:0 18px;border:0;border-radius:10px;background:var(--cs-menu-bg,var(--cs-card,var(--ui-editor-surface-background,#fff)));color:var(--cs-ink,var(--ui-text-primary,#171717));box-shadow:0 0 0 1px var(--cs-menu-edge,var(--ui-stroke-secondary,#e5e5e5)),0 8px 24px var(--cs-menu-shadow,#0000001f),0 2px 6px #00000014;font:13px/19px var(--font-sans,system-ui),sans-serif}
 .claude-update-panel[hidden],.claude-update-tip[hidden]{display:none!important}
 .claude-update-release{padding-block:16px;border-block-end:1px solid var(--ui-stroke-secondary,#e5e5e5)}
 .claude-update-release:last-child{border-block-end:none}
@@ -20339,13 +24484,17 @@ function isNewerRelease(tag, than) {
   const at = a.findIndex((part, index) => part !== b[index])
   return at >= 0 && a[at] > b[at]
 }
+function isBetaTag(tag) {
+  return /-beta\.\d+$/.test(typeof tag === 'string' ? tag : '')
+}
 
 // The plugin file a release offers, or null when the release is not one this
 // build may install: a draft, a beta on a stable build, a tag we do not know,
 // or no plugin.js with GitHub's own SHA-256 and a size we accept.
 function releasePlugin(release) {
   if (!release || release.draft || !releaseRank(release.tag_name)) return null
-  if (release.prerelease && !UPDATE_TAKES_BETAS) return null
+  const betaTag = isBetaTag(release.tag_name)
+  if (betaTag !== Boolean(release.prerelease) || (betaTag && !UPDATE_TAKES_BETAS)) return null
   const file = Array.isArray(release.assets) ? release.assets.find(asset => asset?.name === 'plugin.js') : null
   const sha256 = /^sha256:([0-9a-f]{64})$/.exec(file?.digest || '')?.[1]
   if (!sha256 || !Number.isInteger(file.id) || file.url !== `${UPDATE_FEED}/assets/${file.id}`) return null
@@ -20364,7 +24513,7 @@ async function sha256Hex(data) {
 // What a plugin source says it is: the value of its top-level `const NAME = '…'`.
 function declaredConstant(source, name) {
   // The shipped build drops the spaces around `=`; the source keeps them.
-  const line = new RegExp(`^const ${name} ?= ?'([^'\\n]+)'`, 'm').exec(source)
+  const line = new RegExp(`^\\uFEFF?const ${name} ?= ?'([^'\\n]+)'`, 'm').exec(source)
   return line ? line[1] : null
 }
 
@@ -20526,31 +24675,55 @@ function createSkinUpdater(storage, native = globalThis.window?.hermesDesktop, r
           return
         }
       }
+      // A build that is neither side of the update was installed another way: rolling it back would downgrade it.
+      if (BUILD_ID !== receipt.fromVersion && BUILD_ID !== receipt.targetVersion) { storage.remove(UPDATE_RECEIPT_KEY); return }
       if (Number.isFinite(receipt.startedAt)) rollBackAfterGrace(receipt, {
         restored: 'The interrupted update was rolled back. Click to retry.',
         kept: 'The update is incomplete. Its receipt and backup were kept.'
       })
-    })()
+    })().catch(error => { ready = null; throw error }) // a failed start is retried on the next call
     return ready
   }
 
   async function github(url, accept) {
     await initialize()
     if (url !== UPDATE_FEED && !url.startsWith(`${UPDATE_FEED}?`) && !url.startsWith(`${UPDATE_FEED}/assets/`)) throw new Error('Unexpected update source.')
+    // Older hosts lack AbortSignal.any: one controller then follows both the
+    // updater's stop and a 20s timer.
+    let signal
+    if (typeof AbortSignal.any === 'function') signal = AbortSignal.any([stop.signal, AbortSignal.timeout(20_000)])
+    else {
+      const requestStop = new AbortController()
+      const forwardStop = () => requestStop.abort(stop.signal.reason)
+      if (stop.signal.aborted) forwardStop()
+      else stop.signal.addEventListener('abort', forwardStop, { once: true })
+      const timeoutTimer = setTimeout(() => {
+        timers.delete(timeoutTimer)
+        stop.signal.removeEventListener('abort', forwardStop)
+        requestStop.abort(new Error('The update request timed out.'))
+      }, 20_000)
+      timers.add(timeoutTimer) // dispose clears it
+      signal = requestStop.signal
+    }
     const response = await request(url, {
       headers: { Accept: accept, 'X-GitHub-Api-Version': '2022-11-28' },
       credentials: 'omit', referrerPolicy: 'no-referrer',
-      signal: AbortSignal.any([stop.signal, AbortSignal.timeout(20_000)])
+      signal
     })
     if (response.ok) return response
     throw new Error(response.status === 403 || response.status === 429 ? 'GitHub is limiting requests for now. Try again later.' : `GitHub answered ${response.status}.`)
   }
   async function releasePage(page) {
-    const list = await (await github(`${UPDATE_FEED}?per_page=10&page=${page}`, 'application/vnd.github+json')).json()
+    const list = await (await github(`${UPDATE_FEED}?per_page=${UPDATE_PAGE_SIZE}&page=${page}`, 'application/vnd.github+json')).json()
     if (!Array.isArray(list)) throw new Error('GitHub sent an unexpected release list.')
     return list
   }
-  const shown = release => release && !release.draft && (UPDATE_TAKES_BETAS || !release.prerelease)
+  const shown = release => release && !release.draft && (UPDATE_TAKES_BETAS || (!release.prerelease && !isBetaTag(release.tag_name)))
+  const newestInstallable = releases => {
+    let best = null
+    for (const release of releases) if (releasePlugin(release) && isNewerRelease(release.tag_name, BUILD_ID) && (!best || isNewerRelease(release.tag_name, best.tag_name))) best = release
+    return best
+  }
 
   async function firstPage() {
     const entry = { releases: await releasePage(1), checkedAt: Date.now() }
@@ -20560,9 +24733,8 @@ function createSkinUpdater(storage, native = globalThis.window?.hermesDesktop, r
   function accept(entry) {
     if (disposed || !entry) return
     state.releases = entry.releases.filter(shown)
-    state.page = 1; state.hasMore = entry.releases.length === 10
-    let best = null
-    for (const release of state.releases) if (releasePlugin(release) && isNewerRelease(release.tag_name, BUILD_ID) && (!best || isNewerRelease(release.tag_name, best.tag_name))) best = release
+    state.page = 1; state.hasMore = entry.releases.length >= UPDATE_PAGE_SIZE
+    const best = newestInstallable(state.releases)
     state.target = best
     if (busy() || state.phase === 'error') redraw()
     else enter(best ? 'available' : 'idle')
@@ -20573,8 +24745,12 @@ function createSkinUpdater(storage, native = globalThis.window?.hermesDesktop, r
     try {
       const list = await releasePage(state.page + 1), known = new Set(state.releases.map(release => release.id))
       state.releases = state.releases.concat(list.filter(release => shown(release) && !known.has(release.id)))
-      state.page++; state.hasMore = list.length === 10
-      redraw()
+      state.page++; state.hasMore = list.length >= UPDATE_PAGE_SIZE
+      const best = newestInstallable(state.releases)
+      if (best && best !== state.target && (state.phase === 'idle' || state.phase === 'available')) {
+        state.target = best
+        enter('available')
+      } else redraw()
     } catch { /* The notes already shown stay; scrolling again retries. */ }
     finally { fetchingMore = false }
   }
@@ -20600,7 +24776,7 @@ function createSkinUpdater(storage, native = globalThis.window?.hermesDesktop, r
     let at = 0
     for (const chunk of chunks) { bytes.set(chunk, at); at += chunk.length }
     if (await sha256Hex(bytes) !== plugin.sha256) throw new Error('The download does not match the release checksum.')
-    return new TextDecoder('utf-8', { fatal: true }).decode(bytes)
+    return new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(bytes)
   }
 
   async function install() {
@@ -20608,7 +24784,7 @@ function createSkinUpdater(storage, native = globalThis.window?.hermesDesktop, r
     const release = state.target, plugin = releasePlugin(release)
     if (!plugin) return
     installing = true
-    let previous = null, replaced = false
+    let previous = null, receiptWritten = false, replaced = false
     try {
       state.progress = 0; enter('downloading')
       const source = await download(plugin)
@@ -20620,11 +24796,11 @@ function createSkinUpdater(storage, native = globalThis.window?.hermesDesktop, r
       previous = await read(file('plugin.js'))
       if (declaredConstant(previous, 'BUILD_ID') !== BUILD_ID) throw new Error('The installed skin changed on disk. Reload it, then update.')
       await writeExactly(file(UPDATE_BACKUP_FILE), previous, 'The backup could not be verified.')
-      await writeExactly(file(UPDATE_STAGED_FILE), source, 'The staged update could not be verified.')
       storage.set(UPDATE_RECEIPT_KEY, {
         repository: UPDATE_REPO, fromVersion: BUILD_ID, fromDigest: await sha256Hex(previous),
         targetVersion: release.tag_name, digest: plugin.sha256, startedAt: Date.now()
       })
+      receiptWritten = true
       await yieldFrame()
       replaced = true
       await writeExactly(file('plugin.js'), source, 'The installed update could not be verified.')
@@ -20645,7 +24821,7 @@ function createSkinUpdater(storage, native = globalThis.window?.hermesDesktop, r
       if (replaced) {
         try { await rollBack(storage.get(UPDATE_RECEIPT_KEY, null)) }
         catch { message += ' The previous version could not be verified back in place; its receipt and backup were kept.' }
-      } else storage.remove(UPDATE_RECEIPT_KEY)
+      } else if (receiptWritten) storage.remove(UPDATE_RECEIPT_KEY)
       installing = false
       enter('error', `${message}\nClick the update button to retry.`)
     }
@@ -20686,7 +24862,7 @@ function createSkinUpdater(storage, native = globalThis.window?.hermesDesktop, r
     // (The strip's own text already says it to a screen reader.)
     tip.className = 'claude-update-tip'; tip.hidden = true; tip.setAttribute('aria-hidden', 'true')
     anchor.dataset.claudeUpdateAnchor = 'true'; anchor.append(button, status); document.body.append(panel, tip)
-    let tipTimer, drawnPhase, drawnReleases, drawnError, open = false
+    let tipTimer, drawnPhase, drawnReleases, drawnError, drawnTipError, open = false
     const place = () => {
       if (!open) return
       const strip = button.getBoundingClientRect(), width = Math.min(320, innerWidth - 24)
@@ -20732,14 +24908,16 @@ function createSkinUpdater(storage, native = globalThis.window?.hermesDesktop, r
       if (button.hidden !== !offered) button.hidden = !offered
       if (status.hidden !== !working) status.hidden = !working
       if (!offered) { close(); hideTip() }
-      if (drawnPhase !== phase || button.dataset.version !== tag) {
-        drawnPhase = phase; button.dataset.phase = phase; status.dataset.phase = phase; button.dataset.version = tag
+      if (drawnPhase !== phase || button.dataset.version !== tag || drawnTipError !== state.error) {
+        drawnPhase = phase; button.dataset.phase = phase; status.dataset.phase = phase; button.dataset.version = tag; drawnTipError = state.error
         // Claude's words; the skin reloads in place rather than relaunching,
-        // so a failed install offers just "Retry update".
+        // so a failed install offers just "Retry update", with the reason.
         const failed = phase === 'error'
+        const reason = failed ? state.error.split('\n')[0].trim() : ''
         button.querySelector('.claude-update-title').textContent = failed ? 'Retry update' : 'Update available'
-        button.querySelector('.claude-update-sr').textContent = (failed ? ' The last update didn’t complete. ' : ' ') + tag
-        tip.textContent = (failed ? 'Update didn’t complete' : 'Update available') + (tag ? ` · ${tag}` : '')
+        button.querySelector('.claude-update-sr').textContent = (failed ? ' The last update didn’t complete. ' : ' ') + tag + (reason ? `. ${reason}` : '')
+        tip.textContent = (failed ? 'Update didn’t complete' : 'Update available') + (tag ? ` · ${tag}` : '') + (reason ? ` · ${reason}` : '')
+        tip.toggleAttribute('data-wrap', Boolean(reason))
         status.lastChild.textContent = phase === 'downloading' ? 'Downloading update...' : 'Installing update...'
       }
       if (drawnReleases !== state.releases || drawnError !== state.error) {
@@ -20753,7 +24931,7 @@ function createSkinUpdater(storage, native = globalThis.window?.hermesDesktop, r
           header.appendChild(document.createElement('strong')).textContent = release.tag_name
           if (release.tag_name === state.target?.tag_name) { const badge = header.appendChild(document.createElement('span')); badge.className = 'claude-update-tag'; badge.textContent = 'Available' }
           const published = new Date(release.published_at)
-          if (Number.isFinite(published.getTime())) header.appendChild(document.createElement('time')).textContent = published.toLocaleDateString('en', { month: 'short', day: 'numeric' })
+          if (Number.isFinite(published.getTime())) header.appendChild(document.createElement('time')).textContent = published.toLocaleDateString(typeof skinIntlLocale === 'function' ? skinIntlLocale() : 'en', { month: 'short', day: 'numeric' })
           if (release.name && release.name !== release.tag_name) article.appendChild(document.createElement('h3')).textContent = release.name
           renderReleaseNotes(article, release.body)
         }
@@ -20772,7 +24950,7 @@ function createSkinUpdater(storage, native = globalThis.window?.hermesDesktop, r
   }
 
   return {
-    capable, state, cache, initialize, firstPage, accept, install, mount, start,
+    capable, state, cache, initialize, firstPage, accept, more, install, mount, start,
     dispose() { disposed = true; unwatch(); stop.abort(); for (const timer of timers) clearTimeout(timer); timers.clear() }
   }
 }

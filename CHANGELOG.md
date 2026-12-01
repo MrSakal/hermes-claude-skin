@@ -4,6 +4,45 @@ All notable changes to this project are documented here.
 
 ## Unreleased
 
+## [1.0.0-beta.4] - 2026-12-01
+
+- The side panel's **+** opens two new panes, as in Claude: **Side chat** asks a question about the session without touching the conversation (Hermes' `/btw`; its answer stays out of the transcript), and **Background tasks** lists the session's running and finished subagents and background commands, with their details and a Stop for a running command.
+- Side chat, Background tasks and their tabs belong to one session: another session shows its own, and they come back after a restart. They are kept small (the 30 most recent sessions, 50 entries each, about 256 KB in all) and a session not opened for 30 days is forgotten.
+- The **+** list has no checkmarks: picking an open pane brings it to the front, picking Terminal opens another terminal and Browser another tab.
+- Closing the last tab of the side panel leaves the empty panel with its pane list, instead of closing the panel.
+- Session details' Context shows the model's whole window ("19% used, 193.7k / 1M"), each part's share of it and the free space, when Hermes reports no live window of its own.
+- With the side panel open, the session details button opens and closes on a real click again.
+- The pane toggles stay in the top bar while the Browser (or any right pane) is open, instead of dropping into the pane's tab row.
+- Composer follows Claude desktop's card: the text on top, a button row inside the card below it (80px empty). Left: +, dictation, voice conversation, the approval mode (Smart); right: model, effort, context ring, then Send/Stop (Queue beside it). The detached corner chevrons on the waveform and microphone are gone (their menus still open on hover), as is the hidden 28px slot beside the waveform; an unused (0%) context ring is not shown; in a narrow column the compact model button shows its icon.
+- The sidebar opens at 288px and drags between 200 and 420px, as Claude desktop does.
+- The scroll-to-bottom button is a 28px secondary icon button; menu rows have 4px 12px padding; the landing greeting is 22/28; the Changes toggle is hidden on the landing page (no session to diff).
+- Sidebar: a session kept open in the background no longer gets a row fill (only the active row does); a collapsed date group shows its chevron; stacked update rows have a 4px gap.
+- The Changes pane's ⋮ menu button is vertical like every other pane's.
+
+- Bar glyphs are 20px in the 28px bar buttons; the pane toggles sit on the bar centre also while Terminal, Changes or Files is open; a pinned prompt sticks below the bar instead of over the title; the pet lets clicks through to a control it floats over (the composer's add-context button in a narrow column). The More row is a 32px, 14px row like the other nav rows.
+- Sizes follow Claude Code now. The top bar and every pane header (Files, Changes, Terminal, Browser, plugin panes, the sidebar header) are 45px high, and every button in them, Hermes' own and plugins', is 28x28 with an 8px corner and 4px gaps.
+- Sessions / Bots is a 70x28 switch like Claude's chat / code switch. Group headers (Pinned, Sessions, a date) are 28px high with their buttons shown on hover or focus, session rows end in a 24px menu button, and nav rows put the icon and label 8px and 36px in.
+- Every menu has 14px corners, 6px padding and 28px rows with 4px 12px padding; separators stop 10px short of the edges.
+- One scrollbar everywhere: thin, always shown, 10px wide, no arrow buttons.
+- Composer: 15px text on a 21px line, 28x28 buttons with 8px corners and 20px icons. The model and effort pills are rounded as one shape and share one focus ring.
+- Table headers and cells share a 20px line height; icon buttons are 6px (24px and smaller) or 8px (28px) round everywhere.
+- The collapsed status bar no longer leaves anything below the window or a 1px scroll overflow.
+- The skin's settings have a page under **Settings ▸ Plugins ▸ Claude Skin**, with sub-pages for the Files, Terminal and Changes card options. It changes the same settings as the search rows and the cards' ⋮ menus, and each shows a change made in the other.
+- Hermes' controls the skin restyles or works with (tab Close and Minimize, the browser's address bar, voice and send buttons, New terminal, session search and others) are now found in every language Hermes shows, not only in English and partly French.
+- The skin keeps its settings in the plugin storage Hermes gives it. Settings saved by an earlier version are copied there once, the first time this version runs, and the old keys stay as they were.
+- The ASCII backdrop is the water alone, switched **On** (the default) or **Off**: the seasonal, holiday and New Year scenes are gone. A scene picked before shows the water; Off stays off. The greeting still follows the time of day, the season and the holidays.
+- The water backdrop uses less CPU between its frames, most on high-refresh displays; it looks and moves exactly as before.
+- Scrolling a long conversation costs the skin less work: changes Hermes makes while scrolling that no skin rule reads no longer re-check the skin's layout marks.
+- Buttons other plugins put in the titlebar are no longer covered by the skin's header and can be clicked again.
+- A pane that no plugin registers no longer leaves an empty button in the header.
+- The account menu opens Hermes' **Command Center**, with its shortcut beside it.
+- With the Claude look off, Hermes looks like Hermes again: model menu rows, the sidebar arrows, the voice hover and the header tooltips no longer change it.
+- In a file edit, the **Done** and **Preview** buttons keep their tooltips.
+- The edit banner above the composer is styled in every split pane, not only the first.
+- On a touch screen the sidebar toggle and its arrows stay fully visible instead of waiting for a hover.
+- When a history preview's request fails, the next preview asks Hermes again instead of staying empty.
+- Updates: a beta published without GitHub's pre-release flag is no longer offered to stable builds; retrying after a failed update keeps the receipt and backup it reported; no unused staged copy is written next to the plugin; a release file with a byte order mark verifies after the reload; and a newer release further down the release list is found once the list scrolls.
+
 ## [1.0.0-beta.3] - 2026-11-05
 
 Fixes.

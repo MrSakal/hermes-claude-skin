@@ -4,3 +4,8 @@ Thumbs.db
 *.tmp
 *.swp
 node_modules/
+.claude/
+.demo/
+.backup/
+.env
+.env.*

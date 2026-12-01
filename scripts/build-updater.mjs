@@ -1,4 +1,4 @@
-import { readFile, writeFile, rename, unlink } from 'node:fs/promises'
+import { readFile, writeFile, rename, unlink, stat } from 'node:fs/promises'
 import { createHash } from 'node:crypto'
 import { spawnSync } from 'node:child_process'
 import { fileURLToPath, pathToFileURL } from 'node:url'
@@ -237,10 +237,24 @@ export function shipPlugin(source, update) {
   const strip = text => stripCommentLines(lf(text))
   return assertShippable(minifyStyleTemplates(bundle(strip(source), update, strip)))
 }
+export function assertNoByteOrderMark(text, name) {
+  if (text.charCodeAt(0) === 0xFEFF) throw new Error(`${name} starts with a byte order mark; save it as UTF-8 without one`)
+  return text
+}
+export function assertManifestVersion(manifest, source) {
+  const buildVersion = /^const BUILD_ID ?= ?'v([^'\n]+)'/m.exec(source)?.[1]
+  const manifestVersion = /^version:[ \t]*["']?([^"'\s]+)["']?[ \t]*$/m.exec(manifest)?.[1]
+  if (!buildVersion || buildVersion !== manifestVersion) throw new Error(`claude-chat-look/plugin.yaml version ${manifestVersion} does not match BUILD_ID v${buildVersion}`)
+  // The updater ranks only vX.Y.Z and vX.Y.Z-beta.N; any other tag would never be offered an update.
+  if (!/^\d+\.\d+\.\d+(-beta\.\d+)?$/.test(buildVersion)) throw new Error(`BUILD_ID v${buildVersion} is not vX.Y.Z or vX.Y.Z-beta.N`)
+}
+const readIfPresent = path => readFile(path).catch(error => { if (error.code === 'ENOENT') return null; throw error })
 async function build() {
   const plugin = new URL('../src/plugin.js', import.meta.url)
-  const source = await readFile(plugin, 'utf8')
-  const runtime = await readFile(new URL('../src/update-runtime.js', import.meta.url), 'utf8')
+  const sourceModified = (await stat(plugin)).mtimeMs
+  const source = assertNoByteOrderMark(await readFile(plugin, 'utf8'), 'src/plugin.js')
+  const runtime = assertNoByteOrderMark(await readFile(new URL('../src/update-runtime.js', import.meta.url), 'utf8'), 'src/update-runtime.js')
+  assertManifestVersion(await readFile(new URL('../claude-chat-look/plugin.yaml', import.meta.url), 'utf8'), source)
   const readable = bundlePlugin(source, runtime)
   const output = shipPlugin(readable, runtime)
   for (const module of [readable, output]) {
@@ -258,13 +272,17 @@ async function build() {
   try {
     for (const [url, content] of files) {
       const path = fileURLToPath(url), temporary = `${path}.build-${process.pid}.tmp`
-      const previous = await readFile(path)
+      const previous = await readIfPresent(path)
       await writeFile(temporary, content)
       staged.push({ path, temporary, previous })
     }
+    if ((await stat(plugin)).mtimeMs !== sourceModified) throw new Error('src/plugin.js changed during the build; run it again')
     for (const entry of staged) { await rename(entry.temporary, entry.path); committed.push(entry) }
   } catch (error) {
-    for (const entry of committed.reverse()) { await writeFile(entry.temporary, entry.previous); await rename(entry.temporary, entry.path) }
+    for (const entry of committed.reverse()) {
+      if (entry.previous === null) await unlink(entry.path).catch(() => {})
+      else { await writeFile(entry.temporary, entry.previous); await rename(entry.temporary, entry.path) }
+    }
     throw error
   } finally { for (const entry of staged) await unlink(entry.temporary).catch(() => {}) }
   console.log(JSON.stringify({ digest, bytes: Buffer.byteLength(output), characters: output.length }))

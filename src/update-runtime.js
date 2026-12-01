@@ -8,6 +8,7 @@ const UPDATE_REPO = 'MrSakal/hermes-claude-skin'
 const UPDATE_FEED = `https://api.github.com/repos/${UPDATE_REPO}/releases`
 const UPDATE_TAKES_BETAS = /-beta\.\d+$/.test(BUILD_ID)
 const UPDATE_INTERVAL_MS = 3_600_000
+const UPDATE_PAGE_SIZE = 30
 // The release asset must stay under this (and so must Hermes' text writes).
 const UPDATE_LIMIT = 1_000_000
 // How long a written update may wait for Hermes to reload it before the
@@ -19,7 +20,6 @@ const UPDATE_RECEIPT_KEY = 'update-pending'
 const UPDATE_CACHE_KEY = 'update-cache:' + UPDATE_REPO
 const UPDATE_DONE_KEY = 'last-update'
 const UPDATE_BACKUP_FILE = 'update-rollback.js'
-const UPDATE_STAGED_FILE = 'update-staged.js'
 const UPDATE_CSS = `
 .claude-update-button{box-sizing:border-box;position:relative;display:flex;align-items:center;gap:4px;width:100%;height:28px;min-width:0;padding:0 8px 0 6px;border:0;border-radius:6px;background:var(--cs-profile-hover,var(--ui-row-hover-background,rgb(128 128 128 / 12%)));color:var(--cs-ink-2,var(--ui-text-secondary,#666));font:inherit;font-size:13px;line-height:20px;text-align:start;cursor:pointer;outline:none}
 .claude-update-button[hidden]{display:none!important}
@@ -35,8 +35,9 @@ button.claude-update-button:hover .claude-update-arrow{color:var(--cs-ink-2,var(
 .claude-update-status{padding-inline-start:2px;cursor:default}
 .claude-update-lead{display:grid;flex:none;place-items:center;width:24px;height:24px;color:var(--ui-accent,#D97757)}
 .claude-update-spinner{box-sizing:border-box;width:16px;height:16px;border:1.5px solid currentColor;border-top-color:transparent;border-radius:50%;animation:claude-update-spin .8s linear infinite}
-.claude-update-tip{position:fixed;z-index:2147483000;box-sizing:border-box;max-width:280px;padding:4px 8px;border:1px solid var(--cs-edge,var(--ui-stroke-tertiary,#e5e5e5));border-radius:7px;background:var(--cs-raised,var(--ui-editor-surface-background,#fff));box-shadow:0 4px 14px color-mix(in srgb,black 28%,transparent);color:var(--cs-ink,var(--ui-text-primary,#171717));font-size:12px;font-weight:400;line-height:16px;white-space:nowrap;pointer-events:none}
-.claude-update-panel{box-sizing:border-box;position:fixed;z-index:10000;overflow:auto;overscroll-behavior:contain;width:320px;max-height:320px;padding:0 18px;border:0;border-radius:10px;background:var(--cs-menu-bg,var(--cs-card,var(--ui-editor-surface-background,#fff)));color:var(--cs-ink,var(--ui-text-primary,#171717));box-shadow:0 0 0 1px var(--cs-menu-edge,var(--ui-stroke-secondary,#e5e5e5)),0 8px 24px var(--cs-menu-shadow,#0000001f),0 2px 6px #00000014;font:13px/19px var(--font-sans,system-ui),sans-serif;scrollbar-width:thin;scrollbar-color:var(--ui-stroke-secondary,#ccc) transparent}
+.claude-update-tip{position:fixed;z-index:2147483000;box-sizing:border-box;max-width:280px;padding:3px 8px;border:0;border-radius:6px;background:var(--cs-tip-fill,var(--cs-raised,var(--ui-editor-surface-background,#fff)));box-shadow:inset 0 0 0 1px var(--cs-tip-ring,var(--cs-edge,var(--ui-stroke-tertiary,#e5e5e5))),0 1px 2px rgb(11 11 11 / 6%),0 2px 8px rgb(0 0 0 / 24%);color:var(--cs-tip-ink,var(--cs-ink,var(--ui-text-primary,#171717)));font-size:13px;font-weight:400;line-height:18px;white-space:nowrap;pointer-events:none}
+.claude-update-tip[data-wrap]{width:max-content;max-width:240px;white-space:normal;overflow-wrap:anywhere}
+.claude-update-panel{box-sizing:border-box;position:fixed;z-index:10000;overflow:auto;overscroll-behavior:contain;width:320px;max-height:320px;padding:0 18px;border:0;border-radius:10px;background:var(--cs-menu-bg,var(--cs-card,var(--ui-editor-surface-background,#fff)));color:var(--cs-ink,var(--ui-text-primary,#171717));box-shadow:0 0 0 1px var(--cs-menu-edge,var(--ui-stroke-secondary,#e5e5e5)),0 8px 24px var(--cs-menu-shadow,#0000001f),0 2px 6px #00000014;font:13px/19px var(--font-sans,system-ui),sans-serif}
 .claude-update-panel[hidden],.claude-update-tip[hidden]{display:none!important}
 .claude-update-release{padding-block:16px;border-block-end:1px solid var(--ui-stroke-secondary,#e5e5e5)}
 .claude-update-release:last-child{border-block-end:none}
@@ -70,13 +71,17 @@ function isNewerRelease(tag, than) {
   const at = a.findIndex((part, index) => part !== b[index])
   return at >= 0 && a[at] > b[at]
 }
+function isBetaTag(tag) {
+  return /-beta\.\d+$/.test(typeof tag === 'string' ? tag : '')
+}
 
 // The plugin file a release offers, or null when the release is not one this
 // build may install: a draft, a beta on a stable build, a tag we do not know,
 // or no plugin.js with GitHub's own SHA-256 and a size we accept.
 function releasePlugin(release) {
   if (!release || release.draft || !releaseRank(release.tag_name)) return null
-  if (release.prerelease && !UPDATE_TAKES_BETAS) return null
+  const betaTag = isBetaTag(release.tag_name)
+  if (betaTag !== Boolean(release.prerelease) || (betaTag && !UPDATE_TAKES_BETAS)) return null
   const file = Array.isArray(release.assets) ? release.assets.find(asset => asset?.name === 'plugin.js') : null
   const sha256 = /^sha256:([0-9a-f]{64})$/.exec(file?.digest || '')?.[1]
   if (!sha256 || !Number.isInteger(file.id) || file.url !== `${UPDATE_FEED}/assets/${file.id}`) return null
@@ -95,7 +100,7 @@ async function sha256Hex(data) {
 // What a plugin source says it is: the value of its top-level `const NAME = '…'`.
 function declaredConstant(source, name) {
   // The shipped build drops the spaces around `=`; the source keeps them.
-  const line = new RegExp(`^const ${name} ?= ?'([^'\\n]+)'`, 'm').exec(source)
+  const line = new RegExp(`^\\uFEFF?const ${name} ?= ?'([^'\\n]+)'`, 'm').exec(source)
   return line ? line[1] : null
 }
 
@@ -257,31 +262,55 @@ function createSkinUpdater(storage, native = globalThis.window?.hermesDesktop, r
           return
         }
       }
+      // A build that is neither side of the update was installed another way: rolling it back would downgrade it.
+      if (BUILD_ID !== receipt.fromVersion && BUILD_ID !== receipt.targetVersion) { storage.remove(UPDATE_RECEIPT_KEY); return }
       if (Number.isFinite(receipt.startedAt)) rollBackAfterGrace(receipt, {
         restored: 'The interrupted update was rolled back. Click to retry.',
         kept: 'The update is incomplete. Its receipt and backup were kept.'
       })
-    })()
+    })().catch(error => { ready = null; throw error }) // a failed start is retried on the next call
     return ready
   }
 
   async function github(url, accept) {
     await initialize()
     if (url !== UPDATE_FEED && !url.startsWith(`${UPDATE_FEED}?`) && !url.startsWith(`${UPDATE_FEED}/assets/`)) throw new Error('Unexpected update source.')
+    // Older hosts lack AbortSignal.any: one controller then follows both the
+    // updater's stop and a 20s timer.
+    let signal
+    if (typeof AbortSignal.any === 'function') signal = AbortSignal.any([stop.signal, AbortSignal.timeout(20_000)])
+    else {
+      const requestStop = new AbortController()
+      const forwardStop = () => requestStop.abort(stop.signal.reason)
+      if (stop.signal.aborted) forwardStop()
+      else stop.signal.addEventListener('abort', forwardStop, { once: true })
+      const timeoutTimer = setTimeout(() => {
+        timers.delete(timeoutTimer)
+        stop.signal.removeEventListener('abort', forwardStop)
+        requestStop.abort(new Error('The update request timed out.'))
+      }, 20_000)
+      timers.add(timeoutTimer) // dispose clears it
+      signal = requestStop.signal
+    }
     const response = await request(url, {
       headers: { Accept: accept, 'X-GitHub-Api-Version': '2022-11-28' },
       credentials: 'omit', referrerPolicy: 'no-referrer',
-      signal: AbortSignal.any([stop.signal, AbortSignal.timeout(20_000)])
+      signal
     })
     if (response.ok) return response
     throw new Error(response.status === 403 || response.status === 429 ? 'GitHub is limiting requests for now. Try again later.' : `GitHub answered ${response.status}.`)
   }
   async function releasePage(page) {
-    const list = await (await github(`${UPDATE_FEED}?per_page=10&page=${page}`, 'application/vnd.github+json')).json()
+    const list = await (await github(`${UPDATE_FEED}?per_page=${UPDATE_PAGE_SIZE}&page=${page}`, 'application/vnd.github+json')).json()
     if (!Array.isArray(list)) throw new Error('GitHub sent an unexpected release list.')
     return list
   }
-  const shown = release => release && !release.draft && (UPDATE_TAKES_BETAS || !release.prerelease)
+  const shown = release => release && !release.draft && (UPDATE_TAKES_BETAS || (!release.prerelease && !isBetaTag(release.tag_name)))
+  const newestInstallable = releases => {
+    let best = null
+    for (const release of releases) if (releasePlugin(release) && isNewerRelease(release.tag_name, BUILD_ID) && (!best || isNewerRelease(release.tag_name, best.tag_name))) best = release
+    return best
+  }
 
   async function firstPage() {
     const entry = { releases: await releasePage(1), checkedAt: Date.now() }
@@ -291,9 +320,8 @@ function createSkinUpdater(storage, native = globalThis.window?.hermesDesktop, r
   function accept(entry) {
     if (disposed || !entry) return
     state.releases = entry.releases.filter(shown)
-    state.page = 1; state.hasMore = entry.releases.length === 10
-    let best = null
-    for (const release of state.releases) if (releasePlugin(release) && isNewerRelease(release.tag_name, BUILD_ID) && (!best || isNewerRelease(release.tag_name, best.tag_name))) best = release
+    state.page = 1; state.hasMore = entry.releases.length >= UPDATE_PAGE_SIZE
+    const best = newestInstallable(state.releases)
     state.target = best
     if (busy() || state.phase === 'error') redraw()
     else enter(best ? 'available' : 'idle')
@@ -304,8 +332,12 @@ function createSkinUpdater(storage, native = globalThis.window?.hermesDesktop, r
     try {
       const list = await releasePage(state.page + 1), known = new Set(state.releases.map(release => release.id))
       state.releases = state.releases.concat(list.filter(release => shown(release) && !known.has(release.id)))
-      state.page++; state.hasMore = list.length === 10
-      redraw()
+      state.page++; state.hasMore = list.length >= UPDATE_PAGE_SIZE
+      const best = newestInstallable(state.releases)
+      if (best && best !== state.target && (state.phase === 'idle' || state.phase === 'available')) {
+        state.target = best
+        enter('available')
+      } else redraw()
     } catch { /* The notes already shown stay; scrolling again retries. */ }
     finally { fetchingMore = false }
   }
@@ -331,7 +363,7 @@ function createSkinUpdater(storage, native = globalThis.window?.hermesDesktop, r
     let at = 0
     for (const chunk of chunks) { bytes.set(chunk, at); at += chunk.length }
     if (await sha256Hex(bytes) !== plugin.sha256) throw new Error('The download does not match the release checksum.')
-    return new TextDecoder('utf-8', { fatal: true }).decode(bytes)
+    return new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(bytes)
   }
 
   async function install() {
@@ -339,7 +371,7 @@ function createSkinUpdater(storage, native = globalThis.window?.hermesDesktop, r
     const release = state.target, plugin = releasePlugin(release)
     if (!plugin) return
     installing = true
-    let previous = null, replaced = false
+    let previous = null, receiptWritten = false, replaced = false
     try {
       state.progress = 0; enter('downloading')
       const source = await download(plugin)
@@ -351,11 +383,11 @@ function createSkinUpdater(storage, native = globalThis.window?.hermesDesktop, r
       previous = await read(file('plugin.js'))
       if (declaredConstant(previous, 'BUILD_ID') !== BUILD_ID) throw new Error('The installed skin changed on disk. Reload it, then update.')
       await writeExactly(file(UPDATE_BACKUP_FILE), previous, 'The backup could not be verified.')
-      await writeExactly(file(UPDATE_STAGED_FILE), source, 'The staged update could not be verified.')
       storage.set(UPDATE_RECEIPT_KEY, {
         repository: UPDATE_REPO, fromVersion: BUILD_ID, fromDigest: await sha256Hex(previous),
         targetVersion: release.tag_name, digest: plugin.sha256, startedAt: Date.now()
       })
+      receiptWritten = true
       await yieldFrame()
       replaced = true
       await writeExactly(file('plugin.js'), source, 'The installed update could not be verified.')
@@ -376,7 +408,7 @@ function createSkinUpdater(storage, native = globalThis.window?.hermesDesktop, r
       if (replaced) {
         try { await rollBack(storage.get(UPDATE_RECEIPT_KEY, null)) }
         catch { message += ' The previous version could not be verified back in place; its receipt and backup were kept.' }
-      } else storage.remove(UPDATE_RECEIPT_KEY)
+      } else if (receiptWritten) storage.remove(UPDATE_RECEIPT_KEY)
       installing = false
       enter('error', `${message}\nClick the update button to retry.`)
     }
@@ -417,7 +449,7 @@ function createSkinUpdater(storage, native = globalThis.window?.hermesDesktop, r
     // (The strip's own text already says it to a screen reader.)
     tip.className = 'claude-update-tip'; tip.hidden = true; tip.setAttribute('aria-hidden', 'true')
     anchor.dataset.claudeUpdateAnchor = 'true'; anchor.append(button, status); document.body.append(panel, tip)
-    let tipTimer, drawnPhase, drawnReleases, drawnError, open = false
+    let tipTimer, drawnPhase, drawnReleases, drawnError, drawnTipError, open = false
     const place = () => {
       if (!open) return
       const strip = button.getBoundingClientRect(), width = Math.min(320, innerWidth - 24)
@@ -463,14 +495,16 @@ function createSkinUpdater(storage, native = globalThis.window?.hermesDesktop, r
       if (button.hidden !== !offered) button.hidden = !offered
       if (status.hidden !== !working) status.hidden = !working
       if (!offered) { close(); hideTip() }
-      if (drawnPhase !== phase || button.dataset.version !== tag) {
-        drawnPhase = phase; button.dataset.phase = phase; status.dataset.phase = phase; button.dataset.version = tag
+      if (drawnPhase !== phase || button.dataset.version !== tag || drawnTipError !== state.error) {
+        drawnPhase = phase; button.dataset.phase = phase; status.dataset.phase = phase; button.dataset.version = tag; drawnTipError = state.error
         // Claude's words; the skin reloads in place rather than relaunching,
-        // so a failed install offers just "Retry update".
+        // so a failed install offers just "Retry update", with the reason.
         const failed = phase === 'error'
+        const reason = failed ? state.error.split('\n')[0].trim() : ''
         button.querySelector('.claude-update-title').textContent = failed ? 'Retry update' : 'Update available'
-        button.querySelector('.claude-update-sr').textContent = (failed ? ' The last update didn’t complete. ' : ' ') + tag
-        tip.textContent = (failed ? 'Update didn’t complete' : 'Update available') + (tag ? ` · ${tag}` : '')
+        button.querySelector('.claude-update-sr').textContent = (failed ? ' The last update didn’t complete. ' : ' ') + tag + (reason ? `. ${reason}` : '')
+        tip.textContent = (failed ? 'Update didn’t complete' : 'Update available') + (tag ? ` · ${tag}` : '') + (reason ? ` · ${reason}` : '')
+        tip.toggleAttribute('data-wrap', Boolean(reason))
         status.lastChild.textContent = phase === 'downloading' ? 'Downloading update...' : 'Installing update...'
       }
       if (drawnReleases !== state.releases || drawnError !== state.error) {
@@ -484,7 +518,7 @@ function createSkinUpdater(storage, native = globalThis.window?.hermesDesktop, r
           header.appendChild(document.createElement('strong')).textContent = release.tag_name
           if (release.tag_name === state.target?.tag_name) { const badge = header.appendChild(document.createElement('span')); badge.className = 'claude-update-tag'; badge.textContent = 'Available' }
           const published = new Date(release.published_at)
-          if (Number.isFinite(published.getTime())) header.appendChild(document.createElement('time')).textContent = published.toLocaleDateString('en', { month: 'short', day: 'numeric' })
+          if (Number.isFinite(published.getTime())) header.appendChild(document.createElement('time')).textContent = published.toLocaleDateString(typeof skinIntlLocale === 'function' ? skinIntlLocale() : 'en', { month: 'short', day: 'numeric' })
           if (release.name && release.name !== release.tag_name) article.appendChild(document.createElement('h3')).textContent = release.name
           renderReleaseNotes(article, release.body)
         }
@@ -503,7 +537,7 @@ function createSkinUpdater(storage, native = globalThis.window?.hermesDesktop, r
   }
 
   return {
-    capable, state, cache, initialize, firstPage, accept, install, mount, start,
+    capable, state, cache, initialize, firstPage, accept, more, install, mount, start,
     dispose() { disposed = true; unwatch(); stop.abort(); for (const timer of timers) clearTimeout(timer); timers.clear() }
   }
 }
