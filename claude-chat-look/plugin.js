@@ -3,7 +3,7 @@ import*as hermesSdk from '@hermes/plugin-sdk'
 import*as React from 'react'
 const ID='claude-chat-look'
 const STYLE_ID=`${ID}-styles`
-const BUILD_ID='v1.0.0-beta.4'
+const BUILD_ID='v1.0.0-beta.5'
 const COMPOSER_WIDTH_STORAGE_KEY='composer-width'
 const COMPOSER_WIDTH_STEPS=[['claude','Claude'],['claude-wide','Claude +20 %'],['claude-wider','Claude +40 %'],['hermes','Hermes']]
 const COMPOSER_WIDTH_MODES=Object.fromEntries(COMPOSER_WIDTH_STEPS.map(([mode,label],step)=>
@@ -221,8 +221,9 @@ ${$T}{[data-claude-pane-tools]{display:flex;align-items:center;gap:var(--cs-bar-
 [data-claude-tab-row] [data-claude-menu-check]{display:block;width:14px;height:14px;color:var(--cs-menu-check);stroke-width:1.6;}
 [data-claude-picker-room]{margin-right:var(--cs-panel-width)!important;}
 &[data-claude-panel-frame] [data-claude-pane-tool='details']:not(#claude-details-tool){position:fixed!important;top:calc((var(--cs-bar-height,45px) - var(--cs-bar-button-size,28px)) / 2)!important;right:calc(var(--cs-panel-width) + 10px)!important;z-index:30!important;-webkit-app-region:no-drag;}
+&[data-claude-expanded] [data-claude-pane-tool='details']:not(#claude-details-tool){display:none!important;}
 [data-claude-details-hole]{display:none;}
-&[data-claude-panel-frame] [data-claude-details-hole]{display:block;position:fixed;top:calc((var(--cs-bar-height,45px) - var(--cs-bar-button-size,28px)) / 2);right:calc(var(--cs-panel-width) + 10px);width:var(--cs-bar-button-size,28px);height:var(--cs-bar-button-size,28px);pointer-events:none;-webkit-app-region:no-drag;}
+&[data-claude-panel-frame]:not([data-claude-expanded]) [data-claude-details-hole]{display:block;position:fixed;top:calc((var(--cs-bar-height,45px) - var(--cs-bar-button-size,28px)) / 2);right:calc(var(--cs-panel-width) + 10px);width:var(--cs-bar-button-size,28px);height:var(--cs-bar-button-size,28px);pointer-events:none;-webkit-app-region:no-drag;}
 &[data-claude-panel-frame] [data-claude-panel-pane]:not([data-claude-tab-hidden]):not(#claude-panel-frame){flex:0 0 var(--cs-panel-width)!important;width:var(--cs-panel-width)!important;min-width:0!important;max-width:none!important;}
 [data-tree-split] > [data-claude-tab-hidden] + div:has(> [data-tree-group='grp-terminal']):not(#claude-terminal-fill){flex:1 1 0%!important;max-height:none!important;}
 [data-claude-lifted-tabs]:not(#claude-lifted-tabs){position:fixed!important;top:calc((var(--cs-bar-height,45px) - var(--cs-bar-button-size,28px)) / 2)!important;left:var(--cs-lifted-left,0px)!important;z-index:30!important;max-width:var(--cs-lifted-max,50vw)!important;height:var(--cs-bar-button-size,28px)!important;display:flex!important;align-items:center!important;overflow:hidden!important;-webkit-app-region:no-drag;[role='tablist']{min-width:0!important;flex:0 1 auto!important;overflow:hidden!important;}}
@@ -8253,6 +8254,7 @@ expandMode=mode
 const label=skinText(expandedNow?'Show session':{terminal:'Expand terminal',review:'Expand Changes'}[activeTab]||'Expand browser')
 const glyph=claudeGlyph(doc,CLAUDE_PANE_ICONS[expandedNow?'collapse':'expand'])
 glyph.setAttribute('aria-hidden','true')
+if(!expandedNow)glyph.dataset.claudePaneGlyph=''
 const text=doc.createElement('span')
 text.textContent=skinText('Show session')
 expandPane.replaceChildren(...(expandedNow?[glyph,text]:[glyph]))
@@ -8750,104 +8752,16 @@ const rx=n(bx+7.1,by+2.9,t*0.12)-0.5,ry=n(bx-4.4,by+9.6,t*0.12)-0.5
 const px=x*0.0095+rx*2.4+t*0.035,py=y*0.0095+ry*2.4-t*0.02
 return 0.6*n(px,py,t*0.22)+0.4*n(px*2.3+5.2,py*2.3-7.4,t*0.38)
 }
-function installClaudeAsciiBackdrop({document:doc=globalThis.document,window:win=globalThis.window,avatar:given}={}){
-if(!doc?.body||!win)return()=>{}
-let canvas=null,ctx=null,host=null,cols=0,rows=0,glyphs=null,prior=null,field=null,frame=0,last=0,disposed=false
+function claudeAsciiWater(ctx){
+let cols=0,rows=0,glyphs=null,prior=null,field=null
 let water=null,waterPrev=null,active_=false,nextDrop=0,stepped=0
-let nextFrameTimer=0
-const reduced=win.matchMedia?.('(prefers-reduced-motion: reduce)')
-const sizer=win.ResizeObserver?new win.ResizeObserver(()=>{if(canvas&&!disposed)queueDraw()}):null
 const pick=()=>CLAUDE_ASCII_GLYPHS.charCodeAt(Math.floor(Math.random()*CLAUDE_ASCII_GLYPHS.length))
 const glyphTexts=Array.from({length:128},(_,code)=>String.fromCharCode(code))
-const zone=()=>doc.querySelector("[data-tree-group='grp-main']:has([data-slot='thread'])")
-const isEmpty=group=>group&&!group.querySelector("[data-slot*='message'], [data-slot='thread'] > [role='status']")
-const on=()=>doc.documentElement.dataset.claudeChatLook==='true'
-const drawing=()=>doc.documentElement.dataset.claudeAsciiGlyphs==='on'&&doc.visibilityState!=='hidden'
-let landing=null
-const avatar=given!==undefined?given:typeof landingAvatarSource==='function'?landingAvatarSource():null
-const greet=typeof claudeLandingGreeting==='function'?claudeLandingGreeting:()=>'What’s up next?'
-const makeLanding=()=>{
-const header=doc.createElement('header')
-header.dataset.claudeLanding=''
-const title=doc.createElement('h1')
-title.textContent=greet()
-header.append(title)
-return header
-}
-const sparkMark=stamp=>{
-const ns='http://www.w3.org/2000/svg',icon=CLAUDE_LANDING_ICONS.spark
-const svg=doc.createElementNS(ns,'svg')
-svg.setAttribute('viewBox','0 0 100 100')
-svg.setAttribute('aria-hidden','true')
-svg.setAttribute('data-claude-landing-spark','')
-svg.dataset.claudeLandingIcon=stamp
-svg.style.strokeWidth=String(icon.stroke)
-const path=doc.createElementNS(ns,'path')
-path.setAttribute('d',icon.d)
-svg.append(path)
-return svg
-}
-const brandMark=dark=>{try{return new URL(dark?'nous-girl-dark.png':'nous-girl.png',doc.baseURI).href}catch{return ''}}
-const markLanding=()=>{
-const pet=avatar?.get?.()||null,dark=doc.documentElement.dataset.hermesMode!=='light'
-const stamp=pet?pet.key:`hermes:${dark?'dark':'light'}`
-const current=landing.querySelector('[data-claude-landing-spark]')
-if(current?.dataset.claudeLandingIcon===stamp)return
-const src=pet?pet.src:brandMark(dark)
-let mark=null
-if(!src)mark=sparkMark(stamp)
-else{
-mark=doc.createElement('img')
-mark.alt=''
-mark.draggable=false
-mark.setAttribute('aria-hidden','true')
-mark.setAttribute('data-claude-landing-spark','')
-mark.dataset.claudeLandingIcon=stamp
-if(pet)mark.setAttribute('data-claude-landing-pet','')
-const picture=mark
-picture.addEventListener('error',()=>{if(picture.isConnected)picture.replaceWith(sparkMark(stamp))},{once:true})
-picture.src=src
-}
-if(current)current.replaceWith(mark)
-else landing.prepend(mark)
-}
-const queueDraw=()=>{
-if(!frame&&!nextFrameTimer)frame=win.requestAnimationFrame(draw)
-}
-const queueNextFrame=()=>{
-const millisecondsUntilFrameIsDue=last+CLAUDE_ASCII_FRAME_MS-win.performance.now()
-const timerDelay=millisecondsUntilFrameIsDue-CLAUDE_ASCII_FRAME_WAKE_MARGIN_MS
-if(timerDelay<=0){
-frame=win.requestAnimationFrame(draw)
-return
-}
-nextFrameTimer=win.setTimeout(()=>{
-nextFrameTimer=0
-if(!disposed&&canvas)frame=win.requestAnimationFrame(draw)
-},timerDelay)
-}
-const stopCanvas=()=>{
-if(frame)win.cancelAnimationFrame(frame)
-if(nextFrameTimer)win.clearTimeout(nextFrameTimer)
-frame=nextFrameTimer=0
-canvas?.remove()
-canvas=ctx=null
-}
-const detach=()=>{
-stopCanvas()
-sizer?.disconnect()
-landing?.remove()
-host?.removeAttribute('data-claude-ascii-host')
-landing=host=null
-}
-const resize=()=>{
-if(!canvas||!host)return
-const rect=host.getBoundingClientRect()
-const ratio=win.devicePixelRatio||1
-const w=Math.max(1,Math.round(rect.width)),h=Math.max(1,Math.round(rect.height))
-if(canvas.width!==Math.round(w*ratio)||canvas.height!==Math.round(h*ratio)){
-canvas.width=Math.round(w*ratio)
-canvas.height=Math.round(h*ratio)
+const resize=(width,height,ratio)=>{
+const w=Math.max(1,Math.round(width)),h=Math.max(1,Math.round(height))
+if(ctx.canvas.width!==Math.round(w*ratio)||ctx.canvas.height!==Math.round(h*ratio)){
+ctx.canvas.width=Math.round(w*ratio)
+ctx.canvas.height=Math.round(h*ratio)
 ctx.setTransform(ratio,0,0,ratio,0,0)
 }
 const nextCols=Math.ceil(w / CLAUDE_ASCII_CELL.w),nextRows=Math.ceil(h / CLAUDE_ASCII_CELL.h)
@@ -8883,21 +8797,6 @@ energy+=next<0?-next:next
 }
 const swap=water;water=waterPrev;waterPrev=swap
 if(energy<0.02*cols)active_=false
-}
-const draw=now=>{
-frame=0
-if(disposed||!canvas)return
-const still=Boolean(reduced?.matches)
-if(!still&&now-last<CLAUDE_ASCII_FRAME_MS){frame=win.requestAnimationFrame(draw);return}
-last=now
-resize()
-const dark=doc.documentElement.dataset.hermesMode!=='light'
-const t=now / 1000
-ctx.clearRect(0,0,cols*CLAUDE_ASCII_CELL.w,rows*CLAUDE_ASCII_CELL.h)
-ctx.font=CLAUDE_ASCII_CELL.font+'px ui-monospace, SFMono-Regular, Consolas, monospace'
-ctx.textBaseline='top'
-drawWater(now,t,dark,still)
-if(!still)queueNextFrame()
 }
 const drawWater=(now,t,dark,still)=>{
 const ink=dark?'200,198,190':'40,40,38'
@@ -8957,6 +8856,160 @@ ctx.fillText(glyphTexts[glyphs[i]],x+dx,y+dy)
 }
 ctx.globalAlpha=1
 }
+const paint=(now,dark,still)=>{
+ctx.clearRect(0,0,cols*CLAUDE_ASCII_CELL.w,rows*CLAUDE_ASCII_CELL.h)
+ctx.font=CLAUDE_ASCII_CELL.font+'px ui-monospace, SFMono-Regular, Consolas, monospace'
+ctx.textBaseline='top'
+drawWater(now,now / 1000,dark,still)
+}
+return{resize,drop,paint}
+}
+function claudeAsciiWaterWorkerMain(scope){
+let painter=null,size=null,dark=true,still=false,timer=0
+const step=()=>{
+timer=0
+if(!painter||!size)return
+const now=scope.performance.now()
+painter.resize(size[0],size[1],size[2])
+painter.paint(now,dark,still)
+if(!still)timer=scope.setTimeout(step,Math.max(0,CLAUDE_ASCII_FRAME_MS-(scope.performance.now()-now)))
+}
+scope.onmessage=({data})=>{
+if(data.canvas)painter=claudeAsciiWater(data.canvas.getContext('2d'))
+if(data.size)size=data.size
+if('dark' in data)dark=data.dark
+if('still' in data)still=data.still
+if(data.drop)painter?.drop(...data.drop)
+if(!timer||still){scope.clearTimeout(timer);timer=scope.setTimeout(step,0)}
+}
+}
+function claudeAsciiWaterWorkerSource(){
+return[claudeAsciiHash,claudeAsciiNoise,claudeAsciiWave,claudeAsciiWater,claudeAsciiWaterWorkerMain].map(String).join('\n')+
+'\nconst CLAUDE_ASCII_GLYPHS = '+JSON.stringify(CLAUDE_ASCII_GLYPHS)+
+'\nconst CLAUDE_ASCII_CELL = '+JSON.stringify(CLAUDE_ASCII_CELL)+
+'\nconst CLAUDE_ASCII_FRAME_MS = '+CLAUDE_ASCII_FRAME_MS+
+'\nclaudeAsciiWaterWorkerMain(self)\n'
+}
+function installClaudeAsciiBackdrop({document:doc=globalThis.document,window:win=globalThis.window,avatar:given,worker:useWorker=true}={}){
+if(!doc?.body||!win)return()=>{}
+let canvas=null,painter=null,worker=null,workerUrl=null,host=null,frame=0,last=0,disposed=false
+let nextFrameTimer=0
+const reduced=win.matchMedia?.('(prefers-reduced-motion: reduce)')
+const sizer=win.ResizeObserver?new win.ResizeObserver(()=>{if(canvas&&!disposed)queueDraw()}):null
+const zone=()=>doc.querySelector("[data-tree-group='grp-main']:has([data-slot='thread'])")
+const isEmpty=group=>group&&!group.querySelector("[data-slot*='message'], [data-slot='thread'] > [role='status']")
+const on=()=>doc.documentElement.dataset.claudeChatLook==='true'
+const drawing=()=>doc.documentElement.dataset.claudeAsciiGlyphs==='on'&&doc.visibilityState!=='hidden'
+let landing=null
+const avatar=given!==undefined?given:typeof landingAvatarSource==='function'?landingAvatarSource():null
+const greet=typeof claudeLandingGreeting==='function'?claudeLandingGreeting:()=>'What’s up next?'
+const makeLanding=()=>{
+const header=doc.createElement('header')
+header.dataset.claudeLanding=''
+const title=doc.createElement('h1')
+title.textContent=greet()
+header.append(title)
+return header
+}
+const sparkMark=stamp=>{
+const ns='http://www.w3.org/2000/svg',icon=CLAUDE_LANDING_ICONS.spark
+const svg=doc.createElementNS(ns,'svg')
+svg.setAttribute('viewBox','0 0 100 100')
+svg.setAttribute('aria-hidden','true')
+svg.setAttribute('data-claude-landing-spark','')
+svg.dataset.claudeLandingIcon=stamp
+svg.style.strokeWidth=String(icon.stroke)
+const path=doc.createElementNS(ns,'path')
+path.setAttribute('d',icon.d)
+svg.append(path)
+return svg
+}
+const brandMark=dark=>{try{return new URL(dark?'nous-girl-dark.png':'nous-girl.png',doc.baseURI).href}catch{return ''}}
+const markLanding=()=>{
+const pet=avatar?.get?.()||null,dark=doc.documentElement.dataset.hermesMode!=='light'
+const stamp=pet?pet.key:`hermes:${dark?'dark':'light'}`
+const current=landing.querySelector('[data-claude-landing-spark]')
+if(current?.dataset.claudeLandingIcon===stamp)return
+const src=pet?pet.src:brandMark(dark)
+let mark=null
+if(!src)mark=sparkMark(stamp)
+else{
+mark=doc.createElement('img')
+mark.alt=''
+mark.draggable=false
+mark.setAttribute('aria-hidden','true')
+mark.setAttribute('data-claude-landing-spark','')
+mark.dataset.claudeLandingIcon=stamp
+if(pet)mark.setAttribute('data-claude-landing-pet','')
+const picture=mark
+picture.addEventListener('error',()=>{if(picture.isConnected)picture.replaceWith(sparkMark(stamp))},{once:true})
+picture.src=src
+}
+if(current)current.replaceWith(mark)
+else landing.prepend(mark)
+}
+const dark=()=>doc.documentElement.dataset.hermesMode!=='light'
+const queueDraw=()=>{
+if(worker){
+const rect=host.getBoundingClientRect()
+worker.postMessage({size:[rect.width,rect.height,win.devicePixelRatio||1],dark:dark(),still:Boolean(reduced?.matches)})
+return
+}
+if(!frame&&!nextFrameTimer)frame=win.requestAnimationFrame(draw)
+}
+const startWorker=()=>{
+if(!useWorker||typeof win.Worker!=='function'||typeof canvas.transferControlToOffscreen!=='function')return false
+let started=null
+try{
+workerUrl||=win.URL.createObjectURL(new win.Blob([claudeAsciiWaterWorkerSource()],{type:'text/javascript'}))
+started=new win.Worker(workerUrl)
+const offscreen=canvas.transferControlToOffscreen()
+started.postMessage({canvas:offscreen},[offscreen])
+worker=started
+return true
+}catch{
+started?.terminate()
+return false
+}
+}
+const queueNextFrame=()=>{
+const millisecondsUntilFrameIsDue=last+CLAUDE_ASCII_FRAME_MS-win.performance.now()
+const timerDelay=millisecondsUntilFrameIsDue-CLAUDE_ASCII_FRAME_WAKE_MARGIN_MS
+if(timerDelay<=0){
+frame=win.requestAnimationFrame(draw)
+return
+}
+nextFrameTimer=win.setTimeout(()=>{
+nextFrameTimer=0
+if(!disposed&&canvas)frame=win.requestAnimationFrame(draw)
+},timerDelay)
+}
+const stopCanvas=()=>{
+if(frame)win.cancelAnimationFrame(frame)
+if(nextFrameTimer)win.clearTimeout(nextFrameTimer)
+frame=nextFrameTimer=0
+worker?.terminate()
+canvas?.remove()
+canvas=painter=worker=null
+}
+const detach=()=>{
+stopCanvas()
+sizer?.disconnect()
+landing?.remove()
+host?.removeAttribute('data-claude-ascii-host')
+landing=host=null
+}
+const draw=now=>{
+frame=0
+if(disposed||!canvas||!painter)return
+const still=Boolean(reduced?.matches)
+if(!still&&now-last<CLAUDE_ASCII_FRAME_MS){frame=win.requestAnimationFrame(draw);return}
+last=now
+const rect=host.getBoundingClientRect()
+painter.resize(rect.width,rect.height,win.devicePixelRatio||1)
+painter.paint(now,dark(),still)
+if(!still)queueNextFrame()
+}
 const place=()=>{
 if(disposed)return
 const group=zone()
@@ -8980,18 +9033,18 @@ if(!canvas){
 canvas=doc.createElement('canvas')
 canvas.dataset.claudeAsciiBackdrop=''
 canvas.setAttribute('aria-hidden','true')
-ctx=canvas.getContext('2d')
-cols=rows=0
 }
 if(canvas.parentElement!==host)host.prepend(canvas)
+if(!worker&&!painter&&!startWorker())painter=claudeAsciiWater(canvas.getContext('2d'))
 queueDraw()
 }
 const onPointer=event=>{
 if(!canvas||reduced?.matches||!host?.contains(event.target))return
 if(event.target.closest?.("button, a, input, textarea, [contenteditable='true'], [role='menu'], [data-slot='composer-root']"))return
 const rect=host.getBoundingClientRect()
-drop(event.clientX-rect.left,event.clientY-rect.top,3)
-queueDraw()
+const ripple=[event.clientX-rect.left,event.clientY-rect.top,3]
+if(worker)worker.postMessage({drop:ripple})
+else{painter?.drop(...ripple);queueDraw()}
 }
 let pending=0
 const schedule=()=>{if(!pending&&!disposed)pending=win.setTimeout(()=>{pending=0;place()},120)}
@@ -9016,6 +9069,7 @@ doc.removeEventListener('pointerdown',onPointer,true)
 win.removeEventListener('resize',schedule)
 win.removeEventListener('focus',schedule)
 detach()
+if(workerUrl)win.URL.revokeObjectURL(workerUrl)
 }
 }
 const CLAUDE_SEARCH_TABS=[

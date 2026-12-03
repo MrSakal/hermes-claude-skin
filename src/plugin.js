@@ -4,7 +4,7 @@ import * as React from 'react'
 
 const ID = 'claude-chat-look'
 const STYLE_ID = `${ID}-styles`
-const BUILD_ID = 'v1.0.0-beta.4'
+const BUILD_ID = 'v1.0.0-beta.5'
 const COMPOSER_WIDTH_STORAGE_KEY = 'composer-width'
 // The composer widths, in the order the palette steps through them (the last
 // one wraps round to the first).
@@ -991,13 +991,17 @@ html[data-claude-chat-look='true'][data-hermes-theme] {
     z-index: 30 !important;
     -webkit-app-region: no-drag;
   }
+  /* An expanded pane fills the window: the ☰ goes until it is restored. */
+  &[data-claude-expanded] [data-claude-pane-tool='details']:not(#claude-details-tool) {
+    display: none !important;
+  }
   /* The conversation header's drag region comes later in the DOM and would
    win over the ☰'s no-drag, so the OS took a real click for a window drag;
    this hole sits at the end of body, where its no-drag wins. */
   [data-claude-details-hole] {
     display: none;
   }
-  &[data-claude-panel-frame] [data-claude-details-hole] {
+  &[data-claude-panel-frame]:not([data-claude-expanded]) [data-claude-details-hole] {
     display: block;
     position: fixed;
     top: calc((var(--cs-bar-height, 45px) - var(--cs-bar-button-size, 28px)) / 2);
@@ -18588,6 +18592,8 @@ function installClaudePaneTools({ runAction, listActions, paneVisibility, reveal
         const label = skinText(expandedNow ? 'Show session' : { terminal: 'Expand terminal', review: 'Expand Changes' }[activeTab] || 'Expand browser')
         const glyph = claudeGlyph(doc, CLAUDE_PANE_ICONS[expandedNow ? 'collapse' : 'expand'])
         glyph.setAttribute('aria-hidden', 'true')
+        // (Bar sized as every other pane tool's glyph; the wide "Show session" sizes its own.)
+        if (!expandedNow) glyph.dataset.claudePaneGlyph = ''
         const text = doc.createElement('span')
         text.textContent = skinText('Show session')
         expandPane.replaceChildren(...(expandedNow ? [glyph, text] : [glyph]))
@@ -19209,116 +19215,20 @@ function claudeAsciiWave(x, y, t) {
   return 0.6 * n(px, py, t * 0.22) + 0.4 * n(px * 2.3 + 5.2, py * 2.3 - 7.4, t * 0.38)
 }
 
-function installClaudeAsciiBackdrop({ document: doc = globalThis.document, window: win = globalThis.window, avatar: given } = {}) {
-  if (!doc?.body || !win) return () => {}
-  let canvas = null, ctx = null, host = null, cols = 0, rows = 0, glyphs = null, prior = null, field = null, frame = 0, last = 0, disposed = false
+// The water: glyphs over a drifting wave field, with ripples. It only draws on
+// the 2D context it is given, so it runs the same on the page or in a worker.
+function claudeAsciiWater(ctx) {
+  let cols = 0, rows = 0, glyphs = null, prior = null, field = null
   // Water height, now and one step ago (wave equation, leapfrog).
   let water = null, waterPrev = null, active_ = false, nextDrop = 0, stepped = 0
-  let nextFrameTimer = 0
-  const reduced = win.matchMedia?.('(prefers-reduced-motion: reduce)')
-  // A still backdrop draws once, so a host that changes size with the window
-  // left alone (the sidebar's sash, a collapse) kept a stretched bitmap. A
-  // moving one redraws anyway and always has a frame queued.
-  const sizer = win.ResizeObserver ? new win.ResizeObserver(() => { if (canvas && !disposed) queueDraw() }) : null
   const pick = () => CLAUDE_ASCII_GLYPHS.charCodeAt(Math.floor(Math.random() * CLAUDE_ASCII_GLYPHS.length))
   const glyphTexts = Array.from({ length: 128 }, (_, code) => String.fromCharCode(code))
-  const zone = () => doc.querySelector("[data-tree-group='grp-main']:has([data-slot='thread'])")
-  // A session that is still loading (Hermes' centred spinner) has no messages
-  // yet either, but it is not a new conversation: no greeting flashes there.
-  const isEmpty = group => group && !group.querySelector("[data-slot*='message'], [data-slot='thread'] > [role='status']")
-  const on = () => doc.documentElement.dataset.claudeChatLook === 'true'
-  const drawing = () => doc.documentElement.dataset.claudeAsciiGlyphs === 'on' && doc.visibilityState !== 'hidden'
-  let landing = null
-  // Claude's greeting row: a mark and a greeting, drawn afresh for every new
-  // conversation (claudeLandingGreeting). The mark is the user's pet or Hermes'
-  // own (markLanding); the source is the skin's own unless one is given.
-  const avatar = given !== undefined ? given : typeof landingAvatarSource === 'function' ? landingAvatarSource() : null
-  const greet = typeof claudeLandingGreeting === 'function' ? claudeLandingGreeting : () => 'What’s up next?'
-  const makeLanding = () => {
-    const header = doc.createElement('header')
-    header.dataset.claudeLanding = ''
-    const title = doc.createElement('h1')
-    title.textContent = greet()
-    header.append(title)
-    return header
-  }
-  // A new mark is a new element, so the mount pulse plays again for it: the
-  // user's pet while one is set, else Hermes' own mark (its app tile, from the
-  // app's own files) in the mode's colours, and the Spark if a picture fails.
-  const sparkMark = stamp => {
-    const ns = 'http://www.w3.org/2000/svg', icon = CLAUDE_LANDING_ICONS.spark
-    const svg = doc.createElementNS(ns, 'svg')
-    svg.setAttribute('viewBox', '0 0 100 100')
-    svg.setAttribute('aria-hidden', 'true')
-    svg.setAttribute('data-claude-landing-spark', '')
-    svg.dataset.claudeLandingIcon = stamp
-    svg.style.strokeWidth = String(icon.stroke)
-    const path = doc.createElementNS(ns, 'path')
-    path.setAttribute('d', icon.d)
-    svg.append(path)
-    return svg
-  }
-  const brandMark = dark => { try { return new URL(dark ? 'nous-girl-dark.png' : 'nous-girl.png', doc.baseURI).href } catch { return '' } }
-  const markLanding = () => {
-    const pet = avatar?.get?.() || null, dark = doc.documentElement.dataset.hermesMode !== 'light'
-    const stamp = pet ? pet.key : `hermes:${dark ? 'dark' : 'light'}`
-    const current = landing.querySelector('[data-claude-landing-spark]')
-    if (current?.dataset.claudeLandingIcon === stamp) return
-    const src = pet ? pet.src : brandMark(dark)
-    let mark = null
-    if (!src) mark = sparkMark(stamp)
-    else {
-      mark = doc.createElement('img')
-      mark.alt = ''
-      mark.draggable = false
-      mark.setAttribute('aria-hidden', 'true')
-      mark.setAttribute('data-claude-landing-spark', '')
-      mark.dataset.claudeLandingIcon = stamp
-      if (pet) mark.setAttribute('data-claude-landing-pet', '')
-      const picture = mark
-      picture.addEventListener('error', () => { if (picture.isConnected) picture.replaceWith(sparkMark(stamp)) }, { once: true })
-      picture.src = src
-    }
-    if (current) current.replaceWith(mark)
-    else landing.prepend(mark)
-  }
-  const queueDraw = () => {
-    if (!frame && !nextFrameTimer) frame = win.requestAnimationFrame(draw)
-  }
-  const queueNextFrame = () => {
-    const millisecondsUntilFrameIsDue = last + CLAUDE_ASCII_FRAME_MS - win.performance.now()
-    const timerDelay = millisecondsUntilFrameIsDue - CLAUDE_ASCII_FRAME_WAKE_MARGIN_MS
-    if (timerDelay <= 0) {
-      frame = win.requestAnimationFrame(draw)
-      return
-    }
-    nextFrameTimer = win.setTimeout(() => {
-      nextFrameTimer = 0
-      if (!disposed && canvas) frame = win.requestAnimationFrame(draw)
-    }, timerDelay)
-  }
-  const stopCanvas = () => {
-    if (frame) win.cancelAnimationFrame(frame)
-    if (nextFrameTimer) win.clearTimeout(nextFrameTimer)
-    frame = nextFrameTimer = 0
-    canvas?.remove()
-    canvas = ctx = null
-  }
-  const detach = () => {
-    stopCanvas()
-    sizer?.disconnect()
-    landing?.remove()
-    host?.removeAttribute('data-claude-ascii-host')
-    landing = host = null
-  }
-  const resize = () => {
-    if (!canvas || !host) return
-    const rect = host.getBoundingClientRect()
-    const ratio = win.devicePixelRatio || 1
-    const w = Math.max(1, Math.round(rect.width)), h = Math.max(1, Math.round(rect.height))
-    if (canvas.width !== Math.round(w * ratio) || canvas.height !== Math.round(h * ratio)) {
-      canvas.width = Math.round(w * ratio)
-      canvas.height = Math.round(h * ratio)
+  // Width and height in CSS px; the bitmap follows the pixel ratio.
+  const resize = (width, height, ratio) => {
+    const w = Math.max(1, Math.round(width)), h = Math.max(1, Math.round(height))
+    if (ctx.canvas.width !== Math.round(w * ratio) || ctx.canvas.height !== Math.round(h * ratio)) {
+      ctx.canvas.width = Math.round(w * ratio)
+      ctx.canvas.height = Math.round(h * ratio)
       ctx.setTransform(ratio, 0, 0, ratio, 0, 0)
     }
     const nextCols = Math.ceil(w / CLAUDE_ASCII_CELL.w), nextRows = Math.ceil(h / CLAUDE_ASCII_CELL.h)
@@ -19356,25 +19266,6 @@ function installClaudeAsciiBackdrop({ document: doc = globalThis.document, windo
     }
     const swap = water; water = waterPrev; waterPrev = swap
     if (energy < 0.02 * cols) active_ = false
-  }
-  const draw = now => {
-    frame = 0
-    if (disposed || !canvas) return
-    const still = Boolean(reduced?.matches)
-    // Drawn at 20 fps, a third less work than 30; the water still steps 30
-    // times a second (by the clock), so ripples spread and fade as before.
-    if (!still && now - last < CLAUDE_ASCII_FRAME_MS) { frame = win.requestAnimationFrame(draw); return }
-    last = now
-    resize()
-    const dark = doc.documentElement.dataset.hermesMode !== 'light'
-    const t = now / 1000
-    ctx.clearRect(0, 0, cols * CLAUDE_ASCII_CELL.w, rows * CLAUDE_ASCII_CELL.h)
-    ctx.font = CLAUDE_ASCII_CELL.font + 'px ui-monospace, SFMono-Regular, Consolas, monospace'
-    ctx.textBaseline = 'top'
-    drawWater(now, t, dark, still)
-    // A still frame is drawn once: the water never steps here, so asking for
-    // another while a ripple is pending would redraw the same picture forever.
-    if (!still) queueNextFrame()
   }
   const drawWater = (now, t, dark, still) => {
     const ink = dark ? '200,198,190' : '40,40,38'
@@ -19440,6 +19331,184 @@ function installClaudeAsciiBackdrop({ document: doc = globalThis.document, windo
     }
     ctx.globalAlpha = 1
   }
+  const paint = (now, dark, still) => {
+    ctx.clearRect(0, 0, cols * CLAUDE_ASCII_CELL.w, rows * CLAUDE_ASCII_CELL.h)
+    ctx.font = CLAUDE_ASCII_CELL.font + 'px ui-monospace, SFMono-Regular, Consolas, monospace'
+    ctx.textBaseline = 'top'
+    drawWater(now, now / 1000, dark, still)
+  }
+  return { resize, drop, paint }
+}
+
+// The worker's side: it owns the transferred canvas, keeps the latest size,
+// theme and motion setting from the page and draws at the backdrop's 20 fps.
+function claudeAsciiWaterWorkerMain(scope) {
+  let painter = null, size = null, dark = true, still = false, timer = 0
+  const step = () => {
+    timer = 0
+    if (!painter || !size) return
+    const now = scope.performance.now()
+    painter.resize(size[0], size[1], size[2])
+    painter.paint(now, dark, still)
+    // A still frame is drawn once, until the page sends something new.
+    if (!still) timer = scope.setTimeout(step, Math.max(0, CLAUDE_ASCII_FRAME_MS - (scope.performance.now() - now)))
+  }
+  scope.onmessage = ({ data }) => {
+    if (data.canvas) painter = claudeAsciiWater(data.canvas.getContext('2d'))
+    if (data.size) size = data.size
+    if ('dark' in data) dark = data.dark
+    if ('still' in data) still = data.still
+    if (data.drop) painter?.drop(...data.drop)
+    if (!timer || still) { scope.clearTimeout(timer); timer = scope.setTimeout(step, 0) }
+  }
+}
+
+function claudeAsciiWaterWorkerSource() {
+  return [claudeAsciiHash, claudeAsciiNoise, claudeAsciiWave, claudeAsciiWater, claudeAsciiWaterWorkerMain].map(String).join('\n') +
+    '\nconst CLAUDE_ASCII_GLYPHS = ' + JSON.stringify(CLAUDE_ASCII_GLYPHS) +
+    '\nconst CLAUDE_ASCII_CELL = ' + JSON.stringify(CLAUDE_ASCII_CELL) +
+    '\nconst CLAUDE_ASCII_FRAME_MS = ' + CLAUDE_ASCII_FRAME_MS +
+    '\nclaudeAsciiWaterWorkerMain(self)\n'
+}
+
+function installClaudeAsciiBackdrop({ document: doc = globalThis.document, window: win = globalThis.window, avatar: given, worker: useWorker = true } = {}) {
+  if (!doc?.body || !win) return () => {}
+  // The water draws in a worker on a transferred canvas, off the page's thread,
+  // so its frames never hold up input; where that is not possible (painter),
+  // the same drawing runs here on the page.
+  let canvas = null, painter = null, worker = null, workerUrl = null, host = null, frame = 0, last = 0, disposed = false
+  let nextFrameTimer = 0
+  const reduced = win.matchMedia?.('(prefers-reduced-motion: reduce)')
+  // A still backdrop draws once, so a host that changes size with the window
+  // left alone (the sidebar's sash, a collapse) kept a stretched bitmap. A
+  // moving one redraws anyway and always has a frame queued.
+  const sizer = win.ResizeObserver ? new win.ResizeObserver(() => { if (canvas && !disposed) queueDraw() }) : null
+  const zone = () => doc.querySelector("[data-tree-group='grp-main']:has([data-slot='thread'])")
+  // A session that is still loading (Hermes' centred spinner) has no messages
+  // yet either, but it is not a new conversation: no greeting flashes there.
+  const isEmpty = group => group && !group.querySelector("[data-slot*='message'], [data-slot='thread'] > [role='status']")
+  const on = () => doc.documentElement.dataset.claudeChatLook === 'true'
+  const drawing = () => doc.documentElement.dataset.claudeAsciiGlyphs === 'on' && doc.visibilityState !== 'hidden'
+  let landing = null
+  // Claude's greeting row: a mark and a greeting, drawn afresh for every new
+  // conversation (claudeLandingGreeting). The mark is the user's pet or Hermes'
+  // own (markLanding); the source is the skin's own unless one is given.
+  const avatar = given !== undefined ? given : typeof landingAvatarSource === 'function' ? landingAvatarSource() : null
+  const greet = typeof claudeLandingGreeting === 'function' ? claudeLandingGreeting : () => 'What’s up next?'
+  const makeLanding = () => {
+    const header = doc.createElement('header')
+    header.dataset.claudeLanding = ''
+    const title = doc.createElement('h1')
+    title.textContent = greet()
+    header.append(title)
+    return header
+  }
+  // A new mark is a new element, so the mount pulse plays again for it: the
+  // user's pet while one is set, else Hermes' own mark (its app tile, from the
+  // app's own files) in the mode's colours, and the Spark if a picture fails.
+  const sparkMark = stamp => {
+    const ns = 'http://www.w3.org/2000/svg', icon = CLAUDE_LANDING_ICONS.spark
+    const svg = doc.createElementNS(ns, 'svg')
+    svg.setAttribute('viewBox', '0 0 100 100')
+    svg.setAttribute('aria-hidden', 'true')
+    svg.setAttribute('data-claude-landing-spark', '')
+    svg.dataset.claudeLandingIcon = stamp
+    svg.style.strokeWidth = String(icon.stroke)
+    const path = doc.createElementNS(ns, 'path')
+    path.setAttribute('d', icon.d)
+    svg.append(path)
+    return svg
+  }
+  const brandMark = dark => { try { return new URL(dark ? 'nous-girl-dark.png' : 'nous-girl.png', doc.baseURI).href } catch { return '' } }
+  const markLanding = () => {
+    const pet = avatar?.get?.() || null, dark = doc.documentElement.dataset.hermesMode !== 'light'
+    const stamp = pet ? pet.key : `hermes:${dark ? 'dark' : 'light'}`
+    const current = landing.querySelector('[data-claude-landing-spark]')
+    if (current?.dataset.claudeLandingIcon === stamp) return
+    const src = pet ? pet.src : brandMark(dark)
+    let mark = null
+    if (!src) mark = sparkMark(stamp)
+    else {
+      mark = doc.createElement('img')
+      mark.alt = ''
+      mark.draggable = false
+      mark.setAttribute('aria-hidden', 'true')
+      mark.setAttribute('data-claude-landing-spark', '')
+      mark.dataset.claudeLandingIcon = stamp
+      if (pet) mark.setAttribute('data-claude-landing-pet', '')
+      const picture = mark
+      picture.addEventListener('error', () => { if (picture.isConnected) picture.replaceWith(sparkMark(stamp)) }, { once: true })
+      picture.src = src
+    }
+    if (current) current.replaceWith(mark)
+    else landing.prepend(mark)
+  }
+  const dark = () => doc.documentElement.dataset.hermesMode !== 'light'
+  const queueDraw = () => {
+    if (worker) {
+      const rect = host.getBoundingClientRect()
+      worker.postMessage({ size: [rect.width, rect.height, win.devicePixelRatio || 1], dark: dark(), still: Boolean(reduced?.matches) })
+      return
+    }
+    if (!frame && !nextFrameTimer) frame = win.requestAnimationFrame(draw)
+  }
+  const startWorker = () => {
+    if (!useWorker || typeof win.Worker !== 'function' || typeof canvas.transferControlToOffscreen !== 'function') return false
+    let started = null
+    try {
+      workerUrl ||= win.URL.createObjectURL(new win.Blob([claudeAsciiWaterWorkerSource()], { type: 'text/javascript' }))
+      started = new win.Worker(workerUrl)
+      const offscreen = canvas.transferControlToOffscreen()
+      started.postMessage({ canvas: offscreen }, [offscreen])
+      worker = started
+      return true
+    } catch {
+      started?.terminate()
+      return false
+    }
+  }
+  const queueNextFrame = () => {
+    const millisecondsUntilFrameIsDue = last + CLAUDE_ASCII_FRAME_MS - win.performance.now()
+    const timerDelay = millisecondsUntilFrameIsDue - CLAUDE_ASCII_FRAME_WAKE_MARGIN_MS
+    if (timerDelay <= 0) {
+      frame = win.requestAnimationFrame(draw)
+      return
+    }
+    nextFrameTimer = win.setTimeout(() => {
+      nextFrameTimer = 0
+      if (!disposed && canvas) frame = win.requestAnimationFrame(draw)
+    }, timerDelay)
+  }
+  const stopCanvas = () => {
+    if (frame) win.cancelAnimationFrame(frame)
+    if (nextFrameTimer) win.clearTimeout(nextFrameTimer)
+    frame = nextFrameTimer = 0
+    worker?.terminate()
+    canvas?.remove()
+    canvas = painter = worker = null
+  }
+  const detach = () => {
+    stopCanvas()
+    sizer?.disconnect()
+    landing?.remove()
+    host?.removeAttribute('data-claude-ascii-host')
+    landing = host = null
+  }
+  const draw = now => {
+    frame = 0
+    if (disposed || !canvas || !painter) return
+    const still = Boolean(reduced?.matches)
+    // Drawn at 20 fps, a third less work than 30; the water still steps 30
+    // times a second (by the clock), so ripples spread and fade as before.
+    if (!still && now - last < CLAUDE_ASCII_FRAME_MS) { frame = win.requestAnimationFrame(draw); return }
+    last = now
+    const rect = host.getBoundingClientRect()
+    painter.resize(rect.width, rect.height, win.devicePixelRatio || 1)
+    painter.paint(now, dark(), still)
+    // A still frame is drawn once: the water never steps here, so asking for
+    // another while a ripple is pending would redraw the same picture forever.
+    if (!still) queueNextFrame()
+  }
   const place = () => {
     if (disposed) return
     const group = zone()
@@ -19466,10 +19535,9 @@ function installClaudeAsciiBackdrop({ document: doc = globalThis.document, windo
       canvas = doc.createElement('canvas')
       canvas.dataset.claudeAsciiBackdrop = ''
       canvas.setAttribute('aria-hidden', 'true')
-      ctx = canvas.getContext('2d')
-      cols = rows = 0
     }
     if (canvas.parentElement !== host) host.prepend(canvas)
+    if (!worker && !painter && !startWorker()) painter = claudeAsciiWater(canvas.getContext('2d'))
     queueDraw()
   }
   const onPointer = event => {
@@ -19477,8 +19545,9 @@ function installClaudeAsciiBackdrop({ document: doc = globalThis.document, windo
     if (!canvas || reduced?.matches || !host?.contains(event.target)) return
     if (event.target.closest?.("button, a, input, textarea, [contenteditable='true'], [role='menu'], [data-slot='composer-root']")) return
     const rect = host.getBoundingClientRect()
-    drop(event.clientX - rect.left, event.clientY - rect.top, 3)
-    queueDraw()
+    const ripple = [event.clientX - rect.left, event.clientY - rect.top, 3]
+    if (worker) worker.postMessage({ drop: ripple })
+    else { painter?.drop(...ripple); queueDraw() }
   }
   let pending = 0
   const schedule = () => { if (!pending && !disposed) pending = win.setTimeout(() => { pending = 0; place() }, 120) }
@@ -19505,6 +19574,7 @@ function installClaudeAsciiBackdrop({ document: doc = globalThis.document, windo
     win.removeEventListener('resize', schedule)
     win.removeEventListener('focus', schedule)
     detach()
+    if (workerUrl) win.URL.revokeObjectURL(workerUrl)
   }
 }
 

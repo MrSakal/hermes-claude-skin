@@ -4,10 +4,18 @@ All notable changes to this project are documented here.
 
 ## Unreleased
 
+## [1.0.0-beta.5] - 2026-12-03
+
+- The water backdrop draws in a background worker, so its frames no longer hold up clicks, typing or scrolling: the window's main work while it shows dropped from about 37% of a core to under 2%. It looks and moves as before.
+- The side panel's expand button has a 20px glyph like the other bar buttons, instead of filling its button.
+- Session details (☰) steps out of the bar while a pane is expanded to the whole window, and comes back with "Show session".
+
 ## [1.0.0-beta.4] - 2026-12-01
 
 - The side panel's **+** opens two new panes, as in Claude: **Side chat** asks a question about the session without touching the conversation (Hermes' `/btw`; its answer stays out of the transcript), and **Background tasks** lists the session's running and finished subagents and background commands, with their details and a Stop for a running command.
 - Side chat, Background tasks and their tabs belong to one session: another session shows its own, and they come back after a restart. They are kept small (the 30 most recent sessions, 50 entries each, about 256 KB in all) and a session not opened for 30 days is forgotten.
+- Two more panes in the side panel's **+** list: **Plan** shows the checklist of the session's latest todo card with its done count, and **Runs** lists the session's tool runs and background commands with their time and state.
+- A **Transcript style** setting, **Default** or **Terminal**: Terminal sets the conversation in monospace in a centred column, with "> " before your messages and no bubbles. It is on the settings page and in Claude's search.
 - The **+** list has no checkmarks: picking an open pane brings it to the front, picking Terminal opens another terminal and Browser another tab.
 - Closing the last tab of the side panel leaves the empty panel with its pane list, instead of closing the panel.
 - Session details' Context shows the model's whole window ("19% used, 193.7k / 1M"), each part's share of it and the free space, when Hermes reports no live window of its own.
